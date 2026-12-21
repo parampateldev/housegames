@@ -5,11 +5,12 @@ import { RequireIdentity } from '../../auth/RequireIdentity';
 import { randomRoomCode, isValidRoomCode, saveSettings, makeHost, addLocalPlayer } from '@fb/index';
 import {
   createHeadsUpRoom, joinHeadsUpRoom, watchHeadsUpRoom, watchMyWord,
-  startGuessing, nextWordSameRound, endRound, backToLobby,
+  startGuessing, nextWordSameRound, requestTap, clearTap, endRound, backToLobby,
   leaveHeadsUpRoom, kickHeadsUpPlayer, type HeadsUpRoom,
 } from './firebase';
 import { nextGuesser, audienceFor, type Player } from './game';
 import { CATEGORIES, nextWord } from './words';
+import { useHostStep } from '../../lib/useHostStep';
 import './heads-up.css';
 
 const CODE_LENGTH = 5;
@@ -60,21 +61,29 @@ function App({ uid, name }: { uid: string; name: string }) {
       const players = Object.values(room.players || {});
       const guesserId = nextGuesser(players, room.settings.guesserId);
       const audience = audienceFor(players, guesserId);
-      const w = nextWord(room.settings.category, room.settings.usedWords);
-      await startGuessing(code, uid, { ...room.settings, usedWords: [...room.settings.usedWords, w].slice(-40) }, guesserId, audience, w);
+      const used = room.settings.usedWords ?? [];
+      const w = nextWord(room.settings.category, used);
+      await clearTap(code, guesserId);
+      await startGuessing(code, uid, { ...room.settings, usedWords: [...used, w].slice(-40) }, guesserId, audience, w);
     } catch (e) { fail(e); }
   }
 
-  async function tap(correct: boolean) {
+  function tap(correct: boolean) {
     if (!room?.settings) return;
-    try {
-      const players = Object.values(room.players || {});
-      const audience = audienceFor(players, room.settings.guesserId);
-      const usedWords = [...room.settings.usedWords, word ?? ''].slice(-40);
-      const w = nextWord(room.settings.category, usedWords);
-      await nextWordSameRound(code, room.hostId, { ...room.settings, usedWords }, audience, w, room.settings.correctCount + (correct ? 1 : 0));
-    } catch (e) { fail(e); }
+    requestTap(code, room.settings.guesserId, room.settings.usedWords?.length ?? 0, correct).catch(fail);
   }
+
+  const tapped = room?.phase === 'guessing' ? room.votes?.[room.settings.guesserId] : undefined;
+  useHostStep(isHost && room && tapped ? async () => {
+    const { guesserId, category, correctCount } = room.settings;
+    const used = room.settings.usedWords ?? [];
+    await clearTap(code, guesserId);
+    const w = nextWord(category, used);
+    await nextWordSameRound(
+      code, uid, { ...room.settings, usedWords: [...used, w].slice(-40) },
+      audienceFor(Object.values(room.players), guesserId), w, correctCount + (tapped.endsWith('correct') ? 1 : 0),
+    );
+  } : null);
 
   function onTimerDone() {
     if (!room?.settings || !isHost) return;
@@ -95,7 +104,7 @@ function App({ uid, name }: { uid: string; name: string }) {
         <ol>
           <li><b>Each round, one player is the Guesser.</b> Everyone else can see the current word on their own screen. The Guesser cannot.</li>
           <li><b>Give clues out loud</b>, describing or acting out the word without saying it.</li>
-          <li><b>Guess.</b> The Guesser calls out guesses. Anyone can tap Correct to advance to the next word, or Pass to skip it.</li>
+          <li><b>Guess.</b> The Guesser calls out guesses, then taps Correct for the next word or Pass to skip it.</li>
           <li><b>Play continues</b> until the timer runs out.</li>
           <li><b>Pass the Guesser role</b> to someone new and play again. The highest correct-guess count wins.</li>
         </ol>

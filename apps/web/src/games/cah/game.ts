@@ -34,9 +34,19 @@ export function dealHands(whiteDeck: string[], playerIds: string[], handSize = 7
   return { hands, nextDeck: deck, nextDrawIndex: idx };
 }
 
-export function nextCzar(order: string[], currentCzarId: string): string {
-  const idx = order.indexOf(currentCzarId);
-  return order[(idx + 1) % order.length];
+/** The next czar in the fixed order, passing over anyone who has left. */
+export function nextCzar(order: string[], currentCzarId: string, present: string[] = order): string {
+  const start = order.indexOf(currentCzarId);
+  for (let i = 1; i <= order.length; i++) {
+    const candidate = order[(start + i) % order.length];
+    if (present.includes(candidate)) return candidate;
+  }
+  return present[0];
+}
+
+/** Big tables get smaller hands so everyone's first deal comes from one deck, with no duplicates. */
+export function handSize(players: number, deckSize: number): number {
+  return Math.max(3, Math.min(7, Math.floor(deckSize / (players + 2))));
 }
 
 export type AnonymizedSubmissions = { order: string[]; cards: string[] };

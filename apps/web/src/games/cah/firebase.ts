@@ -1,29 +1,30 @@
 import {
-  createRoom, joinRoom, watchRoom, setPhase, saveSettings, removePlayer, leaveRoom,
+  createRoom, joinRoom, watchRoom, setPhase, saveSettings, removePlayer, leaveRoom, commit,
   setSecret, watchMySecret, getAllSecretsOnce, watchAllSecrets,
   db, type BaseRoom, type BasePlayer,
 } from '@fb/index';
 import { get, ref, set, onValue } from 'firebase/database';
-import { shuffle, drawCards, dealHands, nextCzar, anonymizeSubmissions } from './game';
+import { shuffle, drawCards, dealHands, handSize, nextCzar, anonymizeSubmissions } from './game';
 import { BLACK_CARDS, WHITE_CARDS } from './cards';
 
 const NS = 'cah';
+const ORDER_KEY = '_order'; // host-only: who played which card while the czar is judging
 const DECK_KEY = '_deck'; // host-only fixed key, same trick as Secret Hitler's deck, survives host migration
 
 export type CAHPlayer = BasePlayer & { score: number };
 export type CAHPhase = 'lobby' | 'submitting' | 'judging' | 'roundResult' | 'gameOver';
 export type Reveal = { uid: string; card: string; name: string };
 export type CAHSettings = {
-  order: string[];
+  order?: string[];
   czarId: string;
   blackCard: string;
   submittedCount: number;
   lastWinner: { name: string; card: string } | null;
-  reveals: Reveal[];
+  reveals?: Reveal[];
 };
 export type CAHRoom = BaseRoom<CAHSettings, CAHPlayer> & { phase: CAHPhase };
-export type CAHHandSecret = { hand: string[]; submission: string | null };
-export type CAHJudgeSecret = { order: string[]; cards: string[] };
+export type CAHHandSecret = { hand?: string[]; submission?: string | null; judging?: string[] };
+export type CAHJudgeSecret = { cards: string[] };
 
 function requireDb() { if (!db) throw new Error('Firebase is not configured'); return db; }
 async function getRoom(code: string): Promise<CAHRoom | null> {
@@ -56,7 +57,7 @@ export function watchLocalHands(code: string, localUids: string[], cb: (hands: R
   return watchAllSecrets<CAHHandSecret>(NS, code, localUids, cb);
 }
 export function watchJudging(code: string, uid: string, cb: (s: CAHJudgeSecret | null) => void) {
-  return watchMySecret<CAHJudgeSecret>(NS, code, uid, cb);
+  return watchMySecret<CAHHandSecret>(NS, code, uid, (s) => cb(s?.judging ? { cards: s.judging } : null));
 }
 
 export async function startCAHGame(code: string, hostId: string) {
@@ -67,7 +68,7 @@ export async function startCAHGame(code: string, hostId: string) {
 
   const white = shuffle(WHITE_CARDS);
   const black = shuffle(BLACK_CARDS);
-  const { hands, nextDeck, nextDrawIndex } = dealHands(white, playerIds, 7);
+  const { hands, nextDeck, nextDrawIndex } = dealHands(white, playerIds, handSize(playerIds.length, white.length));
   await set(ref(requireDb(), `${NS}/secrets/${code}/${DECK_KEY}`), { black, blackIdx: 1, white: nextDeck, whiteIdx: nextDrawIndex });
   await Promise.all(playerIds.map((uid) => setSecret<CAHHandSecret>(NS, code, uid, { hand: hands[uid], submission: null })));
 
@@ -80,7 +81,7 @@ export async function startCAHGame(code: string, hostId: string) {
 
 /** A non-czar player submits one card from their hand (by index), self-write to their own secret. */
 export async function submitCard(code: string, uid: string, hand: string[], cardIndex: number) {
-  await setSecret<CAHHandSecret>(NS, code, uid, { hand, submission: hand[cardIndex] });
+  await setSecret<CAHHandSecret>(NS, code, uid, { hand: hand.filter((_, i) => i !== cardIndex), submission: hand[cardIndex] });
 }
 
 /** Host-only: once everyone but the czar has submitted, anonymize and hand the pile to the czar. */
@@ -92,7 +93,8 @@ export async function beginJudging(code: string, hostId: string) {
   const submissions: Record<string, string> = {};
   for (const [uid, h] of Object.entries(hands)) if (h.submission) submissions[uid] = h.submission;
   const { order, cards } = anonymizeSubmissions(submissions);
-  await setSecret<CAHJudgeSecret>(NS, code, room.settings.czarId, { order, cards });
+  if (cards.length === 0) { await nextRound(code, hostId); return; }
+  await commit(NS, { [`secrets/${code}/${ORDER_KEY}`]: order, [`secrets/${code}/${room.settings.czarId}/judging`]: cards });
   await setPhase(NS, code, hostId, 'judging');
 }
 
@@ -112,8 +114,9 @@ export async function clearVote(code: string, uid: string) {
 export async function resolveWinner(code: string, hostId: string, chosenIndex: number) {
   const room = await getRoom(code);
   if (!room) return;
-  const judgeSnap = await get(ref(requireDb(), `${NS}/secrets/${code}/${room.settings.czarId}`));
-  const { order, cards } = (judgeSnap.val() as CAHJudgeSecret | null) ?? { order: [], cards: [] };
+  const [orderSnap, cardsSnap] = await Promise.all([ORDER_KEY, `${room.settings.czarId}/judging`].map((k) => get(ref(requireDb(), `${NS}/secrets/${code}/${k}`))));
+  const order = (orderSnap.val() as string[] | null) ?? [];
+  const cards = (cardsSnap.val() as string[] | null) ?? [];
   const winnerUid = order[chosenIndex];
   const winningCard = cards[chosenIndex];
   if (!winnerUid) return;
@@ -138,20 +141,23 @@ export async function nextRound(code: string, hostId: string) {
 
   const playerIds = Object.keys(room.players);
   const hands = await getAllSecretsOnce<CAHHandSecret>(NS, code, playerIds);
+  const size = handSize(playerIds.length, WHITE_CARDS.length);
   let whiteDeck = deck.white;
   let whiteIdx = deck.whiteIdx;
   for (const uid of playerIds) {
     const current = hands[uid]?.hand ?? [];
-    const need = 7 - current.length;
-    if (need <= 0) continue;
-    const { cards, nextDeck, nextDrawIndex } = drawCards(whiteDeck, whiteIdx, need, WHITE_CARDS);
+    const { cards, nextDeck, nextDrawIndex } = drawCards(whiteDeck, whiteIdx, Math.max(0, size - current.length), WHITE_CARDS);
     whiteDeck = nextDeck; whiteIdx = nextDrawIndex;
     await setSecret<CAHHandSecret>(NS, code, uid, { hand: [...current, ...cards], submission: null });
   }
   await set(ref(requireDb(), `${NS}/secrets/${code}/${DECK_KEY}`), { black: nextBlack, blackIdx: nextBlackIdx, white: whiteDeck, whiteIdx });
 
-  const czarId = nextCzar(room.settings.order, room.settings.czarId);
-  await saveSettings<CAHSettings>(NS, code, hostId, { ...room.settings, czarId, blackCard, submittedCount: 0, lastWinner: null, reveals: [] });
+  // Anyone who joined mid-game takes their place at the end of the order.
+  const known = room.settings.order ?? [];
+  const order = [...known, ...playerIds.filter((id) => !known.includes(id))];
+  const czarId = nextCzar(order, room.settings.czarId, playerIds);
+  await saveSettings<CAHSettings>(NS, code, hostId, { ...room.settings, order, czarId, blackCard, submittedCount: 0, lastWinner: null, reveals: [] });
+  await commit(NS, { [`rooms/${code}/votes`]: null });
   await setPhase(NS, code, hostId, 'submitting');
 }
 

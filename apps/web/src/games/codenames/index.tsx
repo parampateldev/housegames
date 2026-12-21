@@ -1,16 +1,16 @@
 import { useEffect, useState } from 'react';
 import { useNavigate, useParams, Link } from 'react-router-dom';
 import {
-  Button, Card, Field, TextInput, ErrorText, PlayerList, useToast, RoomHeader, PlayerManager, HelpModal,
+  Button, Card, Field, TextInput, ErrorText, PlayerList, RoomHeader, PlayerManager, HelpModal,
 } from '@ui/index';
 import { RequireIdentity } from '../../auth/RequireIdentity';
-import { randomRoomCode, isValidRoomCode, makeHost, addLocalPlayer } from '@fb/index';
+import { randomRoomCode, isValidRoomCode, makeHost, addLocalPlayer, resetToLobby } from '@fb/index';
 import {
   createCNRoom, joinCNRoom, watchCNRoom, joinTeam, becomeSpymaster, startCNGame, giveClue,
   queueGuess, resolveGuess, clearGuessVote, watchGuessVotes, endTurn, leaveCNRoom, watchMyKey,
-  kickCNPlayer, type CNRoom, type CNKeySecret, type CNPlayer,
+  kickCNPlayer, spymasterOf, type CNRoom, type CNKeySecret, type CNPlayer,
 } from './firebase';
-import type { TeamColor } from './game';
+import { useHostStep } from '../../lib/useHostStep';
 import './codenames.css';
 
 const CODE_LENGTH = 5;
@@ -26,7 +26,6 @@ export default function CodenamesGame() {
 function CNApp({ uid, name }: { uid: string; name: string }) {
   const nav = useNavigate();
   const { code: urlCode } = useParams();
-  const toast = useToast();
   const startCode = urlCode && isValidRoomCode(urlCode.toUpperCase(), CODE_LENGTH) ? urlCode.toUpperCase() : '';
 
   const [screen, setScreen] = useState<'choose' | 'joinForm' | 'room'>(startCode ? 'room' : 'choose');
@@ -63,13 +62,12 @@ function CNApp({ uid, name }: { uid: string; name: string }) {
   useEffect(() => { if (code) return watchGuessVotes(code, setVotes); }, [code]);
 
   // Host resolves queued guesses one at a time.
-  useEffect(() => {
-    if (!isHost || !room || room.phase !== 'guessing') return;
-    const entry = Object.entries(votes)[0];
-    if (!entry) return;
-    const [voterUid, indexStr] = entry;
-    clearGuessVote(code, voterUid).then(() => resolveGuess(code, uid, Number(indexStr))).catch(() => {});
-  }, [isHost, room, votes, code, uid]);
+  const queued = room?.phase === 'guessing' ? Object.entries(votes)[0] : undefined;
+  useHostStep(isHost && queued ? async () => {
+    await clearGuessVote(code, queued[0]);
+    const voter = room?.players[queued[0]];
+    if (voter?.team === room?.settings.turn && !voter?.spymaster) await resolveGuess(code, uid, Number(queued[1]));
+  } : null);
 
   async function host() {
     setError('');
@@ -176,26 +174,26 @@ function CNApp({ uid, name }: { uid: string; name: string }) {
               {redTeam.map((p) => (
                 <div key={p.id}>
                   {p.name}{p.spymaster ? ' 🕵️' : ''}
-                  {isHost && !p.spymaster && !room.settings.redSpymaster && (
+                  {isHost && !p.spymaster && !spymasterOf(room, 'red') && (
                     <button className="mini" style={{ marginLeft: 8 }} onClick={() => becomeSpymaster(code, room.hostId, p.id, 'red').catch(fail)}>Make spymaster</button>
                   )}
                 </div>
               ))}
               <Button small onClick={() => joinTeam(code, uid, 'red').catch(fail)} style={{ marginTop: 10 }}>Join Red</Button>
-              {!room.settings.redSpymaster && me?.team === 'red' && <Button small ghost onClick={() => becomeSpymaster(code, room.hostId, uid, 'red').catch(fail)} style={{ marginTop: 6 }}>Be Spymaster</Button>}
+              {!spymasterOf(room, 'red') && me?.team === 'red' && <Button small ghost onClick={() => becomeSpymaster(code, room.hostId, uid, 'red').catch(fail)} style={{ marginTop: 6 }}>Be Spymaster</Button>}
             </div>
             <div className="team-card blue">
               <h3>Blue ({blueTeam.length})</h3>
               {blueTeam.map((p) => (
                 <div key={p.id}>
                   {p.name}{p.spymaster ? ' 🕵️' : ''}
-                  {isHost && !p.spymaster && !room.settings.blueSpymaster && (
+                  {isHost && !p.spymaster && !spymasterOf(room, 'blue') && (
                     <button className="mini" style={{ marginLeft: 8 }} onClick={() => becomeSpymaster(code, room.hostId, p.id, 'blue').catch(fail)}>Make spymaster</button>
                   )}
                 </div>
               ))}
               <Button small onClick={() => joinTeam(code, uid, 'blue').catch(fail)} style={{ marginTop: 10 }}>Join Blue</Button>
-              {!room.settings.blueSpymaster && me?.team === 'blue' && <Button small ghost onClick={() => becomeSpymaster(code, room.hostId, uid, 'blue').catch(fail)} style={{ marginTop: 6 }}>Be Spymaster</Button>}
+              {!spymasterOf(room, 'blue') && me?.team === 'blue' && <Button small ghost onClick={() => becomeSpymaster(code, room.hostId, uid, 'blue').catch(fail)} style={{ marginTop: 6 }}>Be Spymaster</Button>}
             </div>
           </div>
           {isHost && players.some((p) => !p.team && p.id.startsWith('local-')) && (
@@ -211,7 +209,7 @@ function CNApp({ uid, name }: { uid: string; name: string }) {
             </div>
           )}
           {isHost && (
-            <Button wide disabled={!room.settings.redSpymaster || !room.settings.blueSpymaster || players.length < 4} onClick={() => startCNGame(code, uid).catch(fail)}>
+            <Button wide disabled={!spymasterOf(room, 'red') || !spymasterOf(room, 'blue') || redTeam.length < 2 || blueTeam.length < 2} onClick={() => startCNGame(code, uid).catch(fail)}>
               Start game
             </Button>
           )}
@@ -221,8 +219,8 @@ function CNApp({ uid, name }: { uid: string; name: string }) {
     );
   }
 
-  const canSeeKey = isSpymaster || hostControllingLocalSpymaster;
-  const effectiveKey = isSpymaster ? key : localSpyKey;
+  const canSeeKey = me?.spymaster || hostControllingLocalSpymaster;
+  const effectiveKey = me?.spymaster ? key : localSpyKey;
 
   const Board = (
     <div className="board">
@@ -230,13 +228,13 @@ function CNApp({ uid, name }: { uid: string; name: string }) {
         const revealed = room.settings.revealed[i];
         const revealedColor = room.settings.revealedColors[i];
         const spyColor = canSeeKey && effectiveKey && !revealed ? effectiveKey.key[i] : null;
-        const cls = ['cell', revealed && revealedColor && `revealed ${revealedColor}`, spyColor && `spy-${spyColor}`].filter(Boolean).join(' ');
+        const cls = ['cell', revealed && `revealed ${revealedColor}`, spyColor && `spy-${spyColor}`].filter(Boolean).join(' ');
         return (
           <button
             key={word}
             className={cls}
             onClick={() => {
-              if (revealed || room.phase !== 'guessing' || me?.spymaster) return;
+              if (revealed || room.phase !== 'guessing' || me?.spymaster || me?.team !== room.settings.turn) return;
               queueGuess(code, uid, i).catch(fail);
             }}
           >
@@ -258,18 +256,18 @@ function CNApp({ uid, name }: { uid: string; name: string }) {
         {room.phase === 'gameOver' ? (
           <Card>
             <h2>{room.settings.winner?.toUpperCase()} wins!</h2>
-            <Button onClick={leave}>Back to lobby list</Button>
+            {isHost && <Button onClick={() => resetToLobby('codenames', code, [], {}).catch(fail)}>Play again</Button>}
           </Card>
         ) : (
           <>
-            {room.settings.clueWord && <p className="hg-note">Clue: <b>{room.settings.clueWord}</b> ({room.settings.clueNumber}), {room.settings.guessesLeft} guesses left</p>}
+            {room.settings.clueWord && <p className="hg-note">Clue: <b>{room.settings.clueWord}</b> ({room.settings.clueNumber}), {room.settings.clueNumber === 0 ? 'unlimited guesses' : `${room.settings.guessesLeft} guesses left`}</p>}
             {Board}
             {(isSpymaster || hostControllingLocalSpymaster) && room.phase === 'clue' && (
               <div className="clue-form">
                 {hostControllingLocalSpymaster && <p className="hg-note">Giving the clue for {players.find((p) => p.id === currentSpymasterUid)?.name}.</p>}
                 <TextInput placeholder="Clue word" value={clueWord} onChange={(e) => setClueWord(e.target.value)} />
                 <input type="number" min={0} max={9} value={clueNumber} onChange={(e) => setClueNumber(+e.target.value)} />
-                <Button disabled={!clueWord.trim()} onClick={() => giveClue(code, room.hostId, clueWord.trim(), clueNumber).then(() => setClueWord(''))}>Give clue</Button>
+                <Button disabled={!clueWord.trim()} onClick={() => giveClue(code, room.hostId, clueWord.trim(), clueNumber).then(() => setClueWord('')).catch(fail)}>Give clue</Button>
               </div>
             )}
             {me?.team === room.settings.turn && !me?.spymaster && room.phase === 'guessing' && (

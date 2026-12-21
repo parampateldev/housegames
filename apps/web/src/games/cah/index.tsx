@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useNavigate, useParams, Link } from 'react-router-dom';
-import { Button, Card, Field, TextInput, ErrorText, useToast, RoomHeader, PlayerManager, HelpModal } from '@ui/index';
+import { Button, Card, Field, TextInput, ErrorText, RoomHeader, PlayerManager, HelpModal } from '@ui/index';
 import { RequireIdentity } from '../../auth/RequireIdentity';
 import { randomRoomCode, isValidRoomCode, db, makeHost, addLocalPlayer } from '@fb/index';
 import { set, ref } from 'firebase/database';
@@ -10,6 +10,7 @@ import {
   watchLocalHands,
   type CAHRoom, type CAHHandSecret, type CAHJudgeSecret,
 } from './firebase';
+import { useHostStep } from '../../lib/useHostStep';
 import './cah.css';
 
 const CODE_LENGTH = 5;
@@ -25,7 +26,6 @@ export default function CAHGame() {
 function CAHApp({ uid, name }: { uid: string; name: string }) {
   const nav = useNavigate();
   const { code: urlCode } = useParams();
-  const toast = useToast();
   const startCode = urlCode && isValidRoomCode(urlCode.toUpperCase(), CODE_LENGTH) ? urlCode.toUpperCase() : '';
 
   const [screen, setScreen] = useState<'choose' | 'joinForm' | 'room'>(startCode ? 'room' : 'choose');
@@ -75,22 +75,19 @@ function CAHApp({ uid, name }: { uid: string; name: string }) {
     } catch (e) { fail(e); }
   }
 
-  // Every player marks a public "submitted" flag via votes/$uid = '1' so the host can tell when everyone's in without reading secrets reactively.
-  useEffect(() => {
-    if (!isHost || !room || room.phase !== 'submitting') return;
-    const nonCzar = Object.keys(room.players).filter((id) => id !== room.settings.czarId);
-    if (nonCzar.length > 0 && nonCzar.every((id) => votes[id] === '1')) {
-      Promise.all(nonCzar.map((id) => clearVote(code, id))).then(() => beginJudging(code, uid)).catch(() => {});
-    }
-  }, [isHost, room, votes, code, uid]);
-
-  // Host resolves the czar's pick once cast.
-  useEffect(() => {
-    if (!isHost || !room || room.phase !== 'judging') return;
-    const pick = votes[room.settings.czarId];
-    if (pick === undefined) return;
-    clearVote(code, room.settings.czarId).then(() => resolveWinner(code, uid, Number(pick))).catch(() => {});
-  }, [isHost, room, votes, code, uid]);
+  // Every player marks a public "submitted" flag via votes/$uid = '1' so the
+  // host can tell when everyone's in without reading secrets reactively. Only
+  // people dealt into this round count, someone who just joined has no hand.
+  const inRound = (room?.settings.order ?? []).filter((id) => room?.players?.[id] && id !== room.settings.czarId);
+  const allIn = inRound.length > 0 && inRound.every((id) => votes[id] === '1');
+  const pick = room ? votes[room.settings.czarId] : undefined;
+  let step: (() => Promise<unknown>) | null = null;
+  if (isHost && room && (room.phase === 'submitting' || room.phase === 'judging')) {
+    if (!room.players[room.settings.czarId]) step = () => nextRound(code, uid);
+    else if (room.phase === 'submitting' && allIn) step = () => Promise.all(inRound.map((id) => clearVote(code, id))).then(() => beginJudging(code, uid));
+    else if (room.phase === 'judging' && pick !== undefined) step = () => clearVote(code, room.settings.czarId).then(() => resolveWinner(code, uid, Number(pick)));
+  }
+  useHostStep(step);
 
   async function host() {
     setError('');
@@ -109,7 +106,7 @@ function CAHApp({ uid, name }: { uid: string; name: string }) {
   }
 
   async function pickCard(index: number) {
-    if (!hand || !db) return;
+    if (!hand?.hand || !db) return;
     try {
       await submitCard(code, uid, hand.hand, index);
       await set(ref(db, `cah/rooms/${code}/votes/${uid}`), '1');
@@ -220,7 +217,7 @@ function CAHApp({ uid, name }: { uid: string; name: string }) {
             {isCzar ? <p className="hg-note">You're the Czar this round, sit tight while everyone picks a card.</p> :
             iSubmitted ? <p className="hg-note">Card submitted. Waiting on others...</p> : (
               <div className="hand">
-                {hand?.hand.map((card, i) => (
+                {hand?.hand?.map((card, i) => (
                   <button key={i} className="white-card" onClick={() => pickCard(i)}>{card}</button>
                 ))}
               </div>
@@ -229,8 +226,8 @@ function CAHApp({ uid, name }: { uid: string; name: string }) {
               <div key={id} style={{ marginTop: 16 }}>
                 <p className="hg-note">Submit for {players.find((p) => p.id === id)?.name ?? 'player'} (no phone):</p>
                 <div className="hand">
-                  {localHands[id].hand.map((card, i) => (
-                    <button key={i} className="white-card" onClick={() => pickCardFor(id, localHands[id].hand, i)}>{card}</button>
+                  {(localHands[id].hand ?? []).map((card, i) => (
+                    <button key={i} className="white-card" onClick={() => pickCardFor(id, localHands[id].hand ?? [], i)}>{card}</button>
                   ))}
                 </div>
               </div>

@@ -66,9 +66,42 @@ export async function createRoom<Settings, Player extends BasePlayer>(
   rememberRoomForSignedInUser(ns, code, 'host');
 }
 
-export async function joinRoom<Player extends BasePlayer>(ns: string, code: string, player: Player): Promise<void> {
-  await set(ref(requireDb(), `${roomPath(ns, code)}/players/${player.id}`), player);
-  rememberRoomForSignedInUser(ns, code, 'guest');
+/**
+ * Takes a seat in an existing room. Someone rejoining keeps their seat as it
+ * was (team, score, alive or not) and only refreshes their name. `extras`
+ * lets a game decide a newcomer's starting state from the room they walk
+ * into, e.g. the smaller team, or a spectator once a game is under way.
+ */
+export async function joinRoom<Player extends BasePlayer>(
+  ns: string,
+  code: string,
+  player: Player,
+  extras?: (room: BaseRoom<unknown, Player>) => Partial<Player>,
+): Promise<void> {
+  const room = (await get(roomRef(ns, code))).val() as BaseRoom<unknown, Player> | null;
+  if (!room?.hostId) throw new Error('No room with that code. Check the code and try again.');
+  const seated = room.players?.[player.id];
+  const next = seated ? { ...seated, name: player.name } : { ...player, ...extras?.(room) };
+  await set(ref(requireDb(), `${roomPath(ns, code)}/players/${player.id}`), next);
+  if (!player.id.startsWith('local-')) rememberRoomForSignedInUser(ns, code, 'guest');
+}
+
+/** The team a newcomer should join to keep sides even. */
+export function smallerTeam(players: Record<string, { team?: 'A' | 'B' }> | undefined): 'A' | 'B' {
+  const teams = Object.values(players ?? {}).map((p) => p.team);
+  return teams.filter((t) => t === 'A').length <= teams.filter((t) => t === 'B').length ? 'A' : 'B';
+}
+
+/** Writes several paths of one game in a single all-or-nothing update. Keys are relative to the namespace. */
+export async function commit(ns: string, patch: Record<string, unknown>): Promise<void> {
+  await update(ref(requireDb(), ns), patch);
+}
+
+/** Host-only: sends the room back to the lobby for another game, applying `patch` to every seat. */
+export async function resetToLobby(ns: string, code: string, playerIds: string[], patch: Record<string, unknown>): Promise<void> {
+  const writes: Record<string, unknown> = { [`rooms/${code}/votes`]: null, [`rooms/${code}/phase`]: 'lobby' };
+  for (const id of playerIds) for (const [k, v] of Object.entries(patch)) writes[`rooms/${code}/players/${id}/${k}`] = v;
+  await commit(ns, writes);
 }
 
 export async function roomExists(ns: string, code: string): Promise<boolean> {
@@ -101,7 +134,9 @@ export async function saveSettings<Settings>(ns: string, code: string, hostId: s
   const snap = await get(roomRef(ns, code));
   const room = snap.val() as BaseRoom<Settings> | null;
   if (room?.hostId !== hostId) throw new Error('Only the host can change settings');
-  await set(ref(requireDb(), `${roomPath(ns, code)}/settings`), settings);
+  // Firebase refuses a write containing `undefined`, so an unset optional
+  // field is dropped here instead of failing the whole save.
+  await set(ref(requireDb(), `${roomPath(ns, code)}/settings`), JSON.parse(JSON.stringify(settings)));
 }
 
 export async function updatePlayer<Player extends BasePlayer>(

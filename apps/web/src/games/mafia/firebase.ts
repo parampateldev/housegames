@@ -31,7 +31,7 @@ export async function createMafiaRoom(code: string, hostId: string, hostPlayer: 
 }
 
 export async function joinMafiaRoom(code: string, player: MafiaPlayer) {
-  await joinRoom(NS, code, player);
+  await joinRoom<MafiaPlayer>(NS, code, player, (room) => ({ alive: room.phase === 'lobby' }));
 }
 
 export function watchMafiaRoom(code: string, cb: (room: MafiaRoom | null) => void, onError?: (m: string) => void) {
@@ -100,6 +100,19 @@ export async function nightActionsReady(code: string, alivePlayerIds: string[]):
   return allNightActionsIn(secrets, alivePlayerIds, room.settings.round);
 }
 
+/** The winner once `deadUids` are out, or null while the game goes on. */
+function winnerAfter(players: MafiaPlayer[], secrets: Record<string, MafiaSecret>, deadUids: string[]): Team | null {
+  return checkWinner(players.map((p): EnginePlayer => ({
+    id: p.id, alive: p.alive && !deadUids.includes(p.id), role: secrets[p.id]?.role ?? '', team: secrets[p.id]?.team ?? 'town',
+  })));
+}
+
+async function finishGame(code: string, hostId: string, settings: MafiaSettings, secrets: Record<string, MafiaSecret>, winner: Team) {
+  const finalRoles = Object.fromEntries(Object.entries(secrets).map(([uid, s]) => [uid, s.role]));
+  await saveSettings<MafiaSettings>(NS, code, hostId, { ...settings, winner, finalRoles });
+  await setPhase(NS, code, hostId, 'gameOver');
+}
+
 /** Host-only: resolves the night (protect-before-kill etc handled by the shared engine), applies deaths, advances to day. */
 export async function resolveNightPhase(code: string, hostId: string) {
   const room = await getRoom(code);
@@ -111,12 +124,17 @@ export async function resolveNightPhase(code: string, hostId: string) {
   const submissions = buildNightActions(secrets, room.settings.round);
   const result = engineResolveNight(submissions, teamByUid);
 
-  await Promise.all(result.killedUids.map((uid) => updatePlayer<MafiaPlayer>(NS, code, uid, { alive: false })));
+  // Someone may have left the room after being targeted.
+  const killed = result.killedUids.filter((uid) => room.players[uid]?.alive);
+  await Promise.all(killed.map((uid) => updatePlayer<MafiaPlayer>(NS, code, uid, { alive: false })));
   await Promise.all(result.investigations.map((inv) => update(ref(requireDb(), `${NS}/secrets/${code}/${inv.investigatorUid}`), {
     nightResult: { round: room.settings.round, targetUid: inv.targetUid, isEvil: inv.isEvil },
   })));
 
-  await saveSettings<MafiaSettings>(NS, code, hostId, { ...room.settings, lastDeaths: result.killedUids });
+  const settings = { ...room.settings, lastDeaths: killed, tied: false };
+  const winner = winnerAfter(players, secrets, killed);
+  if (winner) { await finishGame(code, hostId, settings, secrets, winner); return; }
+  await saveSettings<MafiaSettings>(NS, code, hostId, settings);
   await setPhase(NS, code, hostId, 'day');
 }
 
@@ -138,12 +156,15 @@ export async function resolveVote(code: string, hostId: string) {
   const room = await getRoom(code);
   if (room?.hostId !== hostId) throw new Error('Only the host can resolve the vote');
   const snap = await get(ref(requireDb(), `${NS}/rooms/${code}/votes`));
-  const votes = (snap.val() as Record<string, string>) ?? {};
+  const cast = (snap.val() as Record<string, string>) ?? {};
+  const living = (uid: string) => Boolean(room.players[uid]?.alive);
+  const votes = Object.fromEntries(Object.entries(cast).filter(([voter, target]) => living(voter) && living(target)));
   const players = Object.values(room.players ?? {});
   const secrets = await getAllSecretsOnce<MafiaSecret>(NS, code, players.map((p) => p.id));
   const { eliminatedUid, tie } = tallyDayVote(votes, dayVoteWeights(secrets));
 
   if (tie || !eliminatedUid) {
+    await saveSettings<MafiaSettings>(NS, code, hostId, { ...room.settings, tied: true });
     await remove(ref(requireDb(), `${NS}/rooms/${code}/votes`));
     return { tie: true, winner: null as Team | null };
   }
@@ -151,17 +172,12 @@ export async function resolveVote(code: string, hostId: string) {
   await updatePlayer<MafiaPlayer>(NS, code, eliminatedUid, { alive: false });
   await remove(ref(requireDb(), `${NS}/rooms/${code}/votes`));
 
-  const updatedPlayers = players.map((p) => (p.id === eliminatedUid ? { ...p, alive: false } : p));
-  const enginePlayers: EnginePlayer[] = updatedPlayers.map((p) => ({
-    id: p.id, alive: p.alive, role: secrets[p.id]?.role ?? '', team: secrets[p.id]?.team ?? 'town',
-  }));
-  const winner = checkWinner(enginePlayers);
+  const winner = winnerAfter(players, secrets, [eliminatedUid]);
 
   if (winner) {
-    await saveSettings<MafiaSettings>(NS, code, hostId, { ...room.settings, winner });
-    await setPhase(NS, code, hostId, 'gameOver');
+    await finishGame(code, hostId, room.settings, secrets, winner);
   } else {
-    await saveSettings<MafiaSettings>(NS, code, hostId, { ...room.settings, round: room.settings.round + 1, lastDeaths: [] });
+    await saveSettings<MafiaSettings>(NS, code, hostId, { ...room.settings, round: room.settings.round + 1, lastDeaths: [], tied: false });
     await setPhase(NS, code, hostId, 'night');
   }
   return { tie: false, winner };

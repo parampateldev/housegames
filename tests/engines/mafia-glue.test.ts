@@ -25,11 +25,12 @@ describe('buildNightActions', () => {
     expect(buildNightActions(secrets, 2)).toHaveLength(0);
   });
 
-  it('a vigilante-style solo-kill role stops submitting once their one shot is used', () => {
+  it('a one-shot role fires on the night it was used, and never again', () => {
     const secrets: Record<string, MafiaSecret> = {
       v: { role: 'Vigilante', team: 'town', behavior: 'solo-kill', nightAction: { round: 2, targetUid: 'vic' }, usedOnce: true },
     };
-    expect(buildNightActions(secrets, 2)).toHaveLength(0);
+    expect(buildNightActions(secrets, 2)).toEqual([{ uid: 'v', team: 'town', behavior: 'solo-kill', targetUid: 'vic' }]);
+    expect(buildNightActions(secrets, 3)).toHaveLength(0);
   });
 
   it('a Mayor-style extra-vote role never submits a night action', () => {

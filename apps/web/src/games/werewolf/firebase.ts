@@ -28,7 +28,7 @@ export async function createWerewolfRoom(code: string, hostId: string, hostPlaye
 }
 
 export async function joinWerewolfRoom(code: string, player: WerewolfPlayer) {
-  await joinRoom(NS, code, player);
+  await joinRoom<WerewolfPlayer>(NS, code, player, (room) => ({ alive: room.phase === 'lobby' }));
 }
 
 export function watchWerewolfRoom(code: string, cb: (room: WerewolfRoom | null) => void, onError?: (m: string) => void) {
@@ -70,17 +70,13 @@ export async function assignRolesAndStartNight(code: string, hostId: string) {
 }
 
 /** Merge-updates the acting player's OWN secret with their pick, keeping `role` intact. */
-export async function submitNightAction(code: string, uid: string, round: number, targetUid: string) {
-  await update(ref(requireDb(), `${NS}/secrets/${code}/${uid}`), { nightAction: { round, targetUid } });
+export async function submitNightAction(code: string, uid: string, round: number, targetUid: string, witchSave = false) {
+  await update(ref(requireDb(), `${NS}/secrets/${code}/${uid}`), { nightAction: { round, targetUid }, ...(witchSave && { witchSaveUsed: true }) });
 }
 
 /** Witch-only: her poison is independent of her save, tracked separately. */
 export async function submitWitchPoison(code: string, uid: string, round: number, targetUid: string) {
   await update(ref(requireDb(), `${NS}/secrets/${code}/${uid}`), { nightPoison: { round, targetUid }, witchPoisonUsed: true });
-}
-
-export async function markWitchSaveUsed(code: string, uid: string) {
-  await update(ref(requireDb(), `${NS}/secrets/${code}/${uid}`), { witchSaveUsed: true });
 }
 
 export async function nightActionsReady(code: string, alivePlayerIds: string[]): Promise<boolean> {
@@ -90,6 +86,19 @@ export async function nightActionsReady(code: string, alivePlayerIds: string[]):
   const secrets = await getAllSecretsOnce<WerewolfSecret>(NS, code, players.map((p) => p.id));
   const roles = Object.fromEntries(players.map((p) => [p.id, secrets[p.id]?.role]).filter(([, r]) => r)) as Record<string, WerewolfRoleId>;
   return allNightActionsIn(secrets, roles, alivePlayerIds, room.settings.round);
+}
+
+/** The winner once `deadUids` are out, or null while the game goes on. */
+function winnerAfter(players: WerewolfPlayer[], secrets: Record<string, WerewolfSecret>, deadUids: string[]): Team | null {
+  return checkWinner(players.map((p): EnginePlayer => ({
+    id: p.id, alive: p.alive && !deadUids.includes(p.id), role: secrets[p.id]?.role ?? 'villager', team: WEREWOLF_TEAM_OF[secrets[p.id]?.role ?? 'villager'],
+  })));
+}
+
+async function finishGame(code: string, hostId: string, settings: WerewolfSettings, secrets: Record<string, WerewolfSecret>, winner: Team) {
+  const finalRoles = Object.fromEntries(Object.entries(secrets).map(([uid, s]) => [uid, s.role]));
+  await saveSettings<WerewolfSettings>(NS, code, hostId, { ...settings, winner, finalRoles });
+  await setPhase(NS, code, hostId, 'gameOver');
 }
 
 /** Host-only: resolves the night (doctor-save-before-kill etc handled by the shared engine), applies deaths, advances to day. */
@@ -104,13 +113,18 @@ export async function resolveNightPhase(code: string, hostId: string) {
   const submissions = buildNightActions(secrets, roles, room.settings.round);
   const result = engineResolveNight(submissions, teamByUid);
 
-  await Promise.all(result.killedUids.map((uid) => updatePlayer<WerewolfPlayer>(NS, code, uid, { alive: false })));
+  // Someone may have left the room after being targeted.
+  const killed = result.killedUids.filter((uid) => room.players[uid]?.alive);
+  await Promise.all(killed.map((uid) => updatePlayer<WerewolfPlayer>(NS, code, uid, { alive: false })));
 
   await Promise.all(result.investigations.map((inv) => update(ref(requireDb(), `${NS}/secrets/${code}/${inv.investigatorUid}`), {
     nightResult: { round: room.settings.round, targetUid: inv.targetUid, isEvil: inv.isEvil },
   })));
 
-  await saveSettings<WerewolfSettings>(NS, code, hostId, { ...room.settings, lastDeaths: result.killedUids });
+  const settings = { ...room.settings, lastDeaths: killed, tied: false };
+  const winner = winnerAfter(players, secrets, killed);
+  if (winner) { await finishGame(code, hostId, settings, secrets, winner); return; }
+  await saveSettings<WerewolfSettings>(NS, code, hostId, settings);
   await setPhase(NS, code, hostId, 'day');
 }
 
@@ -132,10 +146,13 @@ export async function resolveVote(code: string, hostId: string) {
   const room = await getRoom(code);
   if (room?.hostId !== hostId) throw new Error('Only the host can resolve the vote');
   const snap = await get(ref(requireDb(), `${NS}/rooms/${code}/votes`));
-  const votes = (snap.val() as Record<string, string>) ?? {};
+  const cast = (snap.val() as Record<string, string>) ?? {};
+  const living = (uid: string) => Boolean(room.players[uid]?.alive);
+  const votes = Object.fromEntries(Object.entries(cast).filter(([voter, target]) => living(voter) && living(target)));
   const { eliminatedUid, tie } = tallyDayVote(votes);
 
   if (tie || !eliminatedUid) {
+    await saveSettings<WerewolfSettings>(NS, code, hostId, { ...room.settings, tied: true });
     await remove(ref(requireDb(), `${NS}/rooms/${code}/votes`));
     return { tie: true, winner: null as 'town' | 'evil' | null };
   }
@@ -143,19 +160,14 @@ export async function resolveVote(code: string, hostId: string) {
   await updatePlayer<WerewolfPlayer>(NS, code, eliminatedUid, { alive: false });
   await remove(ref(requireDb(), `${NS}/rooms/${code}/votes`));
 
-  const players = Object.values(room.players ?? {}).map((p) => (p.id === eliminatedUid ? { ...p, alive: false } : p));
+  const players = Object.values(room.players ?? {});
   const secrets = await getAllSecretsOnce<WerewolfSecret>(NS, code, players.map((p) => p.id));
-  const enginePlayers: EnginePlayer[] = players.map((p) => {
-    const role = secrets[p.id]?.role ?? 'villager';
-    return { id: p.id, alive: p.alive, role, team: WEREWOLF_TEAM_OF[role] };
-  });
-  const winner = checkWinner(enginePlayers);
+  const winner = winnerAfter(players, secrets, [eliminatedUid]);
 
   if (winner) {
-    await saveSettings<WerewolfSettings>(NS, code, hostId, { ...room.settings, winner });
-    await setPhase(NS, code, hostId, 'gameOver');
+    await finishGame(code, hostId, room.settings, secrets, winner);
   } else {
-    await saveSettings<WerewolfSettings>(NS, code, hostId, { ...room.settings, round: room.settings.round + 1, lastDeaths: [] });
+    await saveSettings<WerewolfSettings>(NS, code, hostId, { ...room.settings, round: room.settings.round + 1, lastDeaths: [], tied: false });
     await setPhase(NS, code, hostId, 'night');
   }
   return { tie: false, winner };

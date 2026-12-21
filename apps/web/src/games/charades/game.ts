@@ -1,10 +1,11 @@
 export type Phase = 'lobby' | 'acting' | 'roundEnd';
 export type Player = { id: string; name: string; team?: 'A' | 'B'; score?: number };
 
-export function nextActor(players: Player[], team: 'A' | 'B', currentActorId: string): string {
-  const teamMembers = players.filter((p) => p.team === team);
-  const idx = teamMembers.findIndex((p) => p.id === currentActorId);
-  return teamMembers[(idx + 1) % teamMembers.length]?.id ?? teamMembers[0]?.id ?? '';
+export { nextOnTeam as nextActor } from '../../lib/teams';
+
+export function teamScores(players: Player[]): { A: number; B: number } {
+  const total = (team: 'A' | 'B') => players.filter((p) => p.team === team).reduce((sum, p) => sum + (p.score ?? 0), 0);
+  return { A: total('A'), B: total('B') };
 }
 
 export function otherTeam(team: 'A' | 'B'): 'A' | 'B' {

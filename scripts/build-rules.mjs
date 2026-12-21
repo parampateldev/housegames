@@ -1,14 +1,15 @@
 #!/usr/bin/env node
 // Generates database.rules.json from ONE template, applied identically to
-// every game namespace. Twelve hand-copied rule blocks is exactly how a
+// every game namespace. Hand-copied rule blocks is exactly how a
 // typo in block #9 slips through review, generating them removes that
 // failure mode entirely. Re-run after editing this file; never hand-edit
 // database.rules.json directly.
-import { writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 
 const NAMESPACES = [
   'empire', 'imposter', 'mafia', 'werewolf', 'secretHitler', 'spyfall',
   'codenames', 'pictionary', 'charades', 'headsUp', 'wavelength', 'cah',
+  'fishbowl', 'twoRooms', 'assassin', 'herd', 'mostLikely', 'bingo',
 ];
 
 function gameRules(ns) {
@@ -102,6 +103,12 @@ const NAMESPACE_EXTRAS = {
   },
 };
 
+// Other apps share this database. Any section this script doesn't generate
+// (Finder's, today) is carried over untouched.
+const file = new URL('../database.rules.json', import.meta.url);
+const existing = JSON.parse(readFileSync(file, 'utf8')).rules;
+const others = Object.fromEntries(Object.entries(existing).filter(([k]) => k !== 'users' && !NAMESPACES.includes(k)));
+
 const rules = {
   rules: {
     users: {
@@ -114,8 +121,9 @@ const rules = {
       ns,
       { ...gameRules(ns), ...(NAMESPACE_EXTRAS[ns] ?? {}) },
     ])),
+    ...others,
   },
 };
 
-writeFileSync(new URL('../database.rules.json', import.meta.url), JSON.stringify(rules, null, 2) + '\n');
+writeFileSync(file, JSON.stringify(rules, null, 2) + '\n');
 console.log(`Wrote database.rules.json for ${NAMESPACES.length} namespaces.`);

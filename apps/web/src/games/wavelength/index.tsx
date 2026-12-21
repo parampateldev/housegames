@@ -1,15 +1,17 @@
 import { useEffect, useState } from 'react';
 import { useNavigate, useParams, Link } from 'react-router-dom';
-import { Button, Card, Field, TextInput, ErrorText, PlayerList, RoomHeader, PlayerManager, HelpModal } from '@ui/index';
+import { Button, Card, Field, TextInput, ErrorText, TeamRoster, RoomHeader, PlayerManager, HelpModal } from '@ui/index';
 import { RequireIdentity } from '../../auth/RequireIdentity';
-import { randomRoomCode, isValidRoomCode, makeHost, addLocalPlayer } from '@fb/index';
+import { randomRoomCode, isValidRoomCode, makeHost, addLocalPlayer, smallerTeam } from '@fb/index';
 import {
   createWavelengthRoom, joinWavelengthRoom, watchWavelengthRoom, watchMyTarget,
-  startRound, submitClue, submitTeamGuess, submitOpponentCall, revealTarget, finishRound, setTeam,
+  startRound, submitClue, submitTeamGuess, submitOpponentCall, revealTarget, publishTarget, finishRound, setTeam,
   leaveWavelengthRoom, kickWavelengthPlayer, type WavelengthRoom,
 } from './firebase';
-import { scoreGuess, opponentCallCorrect, nextPsychic, type Player } from './game';
+import { roundPoints, nextPsychic, type Player } from './game';
 import { SPECTRUMS } from './prompts';
+import { useHostStep } from '../../lib/useHostStep';
+import { bothTeamsHave } from '../../lib/teams';
 import './wavelength.css';
 
 const CODE_LENGTH = 5;
@@ -30,7 +32,6 @@ function App({ uid, name }: { uid: string; name: string }) {
   const [clueDraft, setClueDraft] = useState('');
   const [guess, setGuess] = useState(50);
   const [error, setError] = useState('');
-  const [revealedTarget, setRevealedTarget] = useState<number | null>(null);
   const [localPsychicTarget, setLocalPsychicTarget] = useState<number | null>(null);
   const fail = (e: unknown) => setError(e instanceof Error ? e.message : String(e));
   const isHost = room?.hostId === uid;
@@ -68,7 +69,7 @@ function App({ uid, name }: { uid: string; name: string }) {
     if (!isValidRoomCode(c, CODE_LENGTH)) return setError('That room code doesn\'t look right');
     setError('');
     try {
-      await joinWavelengthRoom(c, { id: uid, name, team: 'B' });
+      await joinWavelengthRoom(c, { id: uid, name });
       setCode(c); nav(`/wavelength/${c}`); setScreen('room');
     } catch (e) { fail(e); }
   }
@@ -80,8 +81,12 @@ function App({ uid, name }: { uid: string; name: string }) {
       const [left, right] = SPECTRUMS[Math.floor(Math.random() * SPECTRUMS.length)];
       const t = Math.floor(Math.random() * 101);
       const nextTeam = room.settings?.team === 'A' ? 'B' : 'A';
-      const psychicId = nextPsychic(Object.values(room.players || {}), nextTeam, room.settings?.psychicId ?? '');
-      await startRound(code, uid, psychicId || uid, nextTeam, left, right, t, room.settings?.scoreA ?? 0, room.settings?.scoreB ?? 0);
+      const psychicId = nextPsychic(Object.values(room.players || {}), nextTeam, room.settings?.last?.[nextTeam]);
+      await startRound(code, uid, {
+        spectrumLeft: left, spectrumRight: right, psychicId, team: nextTeam,
+        scoreA: room.settings?.scoreA ?? 0, scoreB: room.settings?.scoreB ?? 0,
+        last: { ...room.settings?.last, [nextTeam]: psychicId },
+      }, t);
     } catch (e) { fail(e); }
   }
 
@@ -100,19 +105,15 @@ function App({ uid, name }: { uid: string; name: string }) {
     try { await submitOpponentCall(code, room.hostId, room.settings, call); } catch (e) { fail(e); }
   }
 
-  useEffect(() => {
-    if (room?.phase !== 'reveal' || !room.settings?.psychicId || revealedTarget !== null) return;
-    revealTarget(code, room.settings.psychicId).then(setRevealedTarget).catch(() => {});
-  }, [room?.phase, room?.settings?.psychicId, code, revealedTarget]);
+  useHostStep(isHost && room?.phase === 'reveal' && room.settings.target === undefined
+    ? async () => publishTarget(code, uid, room.settings, await revealTarget(code, room.settings.psychicId))
+    : null);
 
   async function finish() {
-    if (!room?.settings || revealedTarget === null || room.settings.teamGuess === undefined) return;
-    const pts = scoreGuess(revealedTarget, room.settings.teamGuess);
-    const bonus = room.settings.opponentCall && opponentCallCorrect(revealedTarget, room.settings.teamGuess, room.settings.opponentCall) ? 1 : 0;
-    const scoreA = room.settings.scoreA + (room.settings.team === 'A' ? pts + bonus : 0);
-    const scoreB = room.settings.scoreB + (room.settings.team === 'B' ? pts + bonus : 0);
-    setRevealedTarget(null);
-    try { await finishRound(code, room.hostId, { ...room.settings, scoreA, scoreB, clue: undefined, teamGuess: undefined, opponentCall: undefined }); } catch (e) { fail(e); }
+    if (!room || room.settings.target === undefined || room.settings.teamGuess === undefined) return;
+    const { clue, teamGuess, opponentCall, target: shown, ...rest } = room.settings;
+    const points = roundPoints(shown, teamGuess, opponentCall, rest.team);
+    try { await finishRound(code, uid, { ...rest, scoreA: rest.scoreA + points.A, scoreB: rest.scoreB + points.B }); } catch (e) { fail(e); }
   }
 
   function leave() {
@@ -190,21 +191,16 @@ function App({ uid, name }: { uid: string; name: string }) {
       <main>{Header}
         <Card>
           <RoomHeader gameLabel="Wavelength" code={code} shareUrl={share} />
-          <div className="scoreboard"><span>Team A: {s?.scoreA ?? 0}</span><span>Team B: {s?.scoreB ?? 0}</span></div>
-          <PlayerList players={players.map((p) => ({ ...p, name: `${p.name} (${p.team ?? '-'})` }))} hostId={room.hostId} />
+          <TeamRoster players={players} hostId={room.hostId} uid={uid} isHost={isHost} scores={{ A: s?.scoreA ?? 0, B: s?.scoreB ?? 0 }} onTeam={(id, team) => setTeam(code, id, team).catch(fail)} />
           <PlayerManager
             players={players}
             hostId={room.hostId}
             isHost={isHost}
             onMakeHost={(target) => makeHost('wavelength', code, uid, target).catch(fail)}
             onRemove={(target) => kickWavelengthPlayer(code, uid, target).catch(fail)}
-            onAddLocal={(n) => addLocalPlayer('wavelength', code, uid, n, (id, nm) => ({ id, name: nm, team: 'B' })).catch(fail)}
+            onAddLocal={(n) => addLocalPlayer('wavelength', code, uid, n, (id, nm) => ({ id, name: nm, team: smallerTeam(room.players) })).catch(fail)}
           />
-          <div className="actions">
-            <Button onClick={() => setTeam(code, uid, 'A')}>Join Team A</Button>
-            <Button onClick={() => setTeam(code, uid, 'B')}>Join Team B</Button>
-          </div>
-          {isHost && <Button wide onClick={beginRound} style={{ marginTop: 16 }}>Start round</Button>}
+          {isHost && <Button wide disabled={!bothTeamsHave(players, 2)} onClick={beginRound} style={{ marginTop: 16 }}>Start round</Button>}
           <Button ghost wide onClick={leave} style={{ marginTop: 10 }}>Leave room</Button>
           <ErrorText>{error}</ErrorText>
         </Card>
@@ -292,10 +288,10 @@ function App({ uid, name }: { uid: string; name: string }) {
       <section className="center">
         <div className="spectrum"><span>{s?.spectrumLeft}</span><span>{s?.spectrumRight}</span></div>
         <div className="dial">
-          {revealedTarget !== null && <div className="marker target" style={{ left: `${revealedTarget}%` }} />}
+          {s?.target !== undefined && <div className="marker target" style={{ left: `${s.target}%` }} />}
           {s?.teamGuess !== undefined && <div className="marker guess" style={{ left: `${s.teamGuess}%` }} />}
         </div>
-        <p className="hg-note">Target was {revealedTarget ?? '...'}, team guessed {s?.teamGuess}.</p>
+        <p className="hg-note">Target was {s?.target ?? '...'}, team guessed {s?.teamGuess}.</p>
         {isHost && <Button onClick={finish} style={{ marginTop: 16 }}>Next round</Button>}
         <Button ghost onClick={leave} style={{ marginTop: 10 }}>Leave room</Button>
       </section>

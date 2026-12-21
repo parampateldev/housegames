@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'react';
 import { useNavigate, useParams, Link } from 'react-router-dom';
 import {
-  Button, Card, ErrorText, PlayerList, VoteGrid, useToast, RoomHeader, PlayerManager, HelpModal,
+  Button, Card, ErrorText, PlayerList, VoteGrid, RoomHeader, PlayerManager, HelpModal,
 } from '@ui/index';
-import { randomRoomCode, isValidRoomCode, makeHost, addLocalPlayer } from '@fb/index';
+import { randomRoomCode, isValidRoomCode, makeHost, addLocalPlayer, resetToLobby } from '@fb/index';
 import { RequireIdentity } from '../../auth/RequireIdentity';
 import { MAFIA_ROLE_PRESETS, ROLE_BEHAVIOR_LABEL, type RoleDef, type RoleBehavior, type Team } from '@engines/elimination/index';
 import {
@@ -109,7 +109,6 @@ function RoleEditor({ roles, onChange, playerCount }: { roles: RoleDef[]; onChan
 function MafiaApp({ uid, name }: { uid: string; name: string }) {
   const nav = useNavigate();
   const { code: urlCode } = useParams();
-  const toast = useToast();
   const startCode = urlCode && isValidRoomCode(urlCode.toUpperCase(), CODE_LENGTH) ? urlCode.toUpperCase() : '';
 
   const [screen, setScreen] = useState<'choose' | 'joinForm' | 'room'>(startCode ? 'room' : 'choose');
@@ -119,11 +118,11 @@ function MafiaApp({ uid, name }: { uid: string; name: string }) {
   const [mySecret, setMySecret] = useState<MafiaSecret | null>(null);
   const [votes, setVotes] = useState<Record<string, string>>({});
   const [error, setError] = useState('');
-  const [nightTarget, setNightTarget] = useState('');
   const [localSecrets, setLocalSecrets] = useState<Record<string, MafiaSecret>>({});
   const [roleConfig, setRoleConfig] = useState<RoleDef[] | null>(null);
 
   const isHost = room?.hostId === uid;
+  const nightTarget = mySecret?.nightAction?.round === room?.settings.round ? mySecret?.nightAction?.targetUid : undefined;
   const fail = (e: unknown) => setError(e instanceof Error ? e.message : String(e));
 
   useEffect(() => {
@@ -284,8 +283,9 @@ function MafiaApp({ uid, name }: { uid: string; name: string }) {
           </div>
           <Card>
             <h3>Final roles</h3>
-            <PlayerList players={players} hostId={room.hostId} />
-            <Button wide onClick={leave} style={{ marginTop: 16 }}>Back to lobby</Button>
+            <PlayerList players={players} hostId={room.hostId} rightSlot={(p) => room.settings.finalRoles?.[p.id] ?? ''} />
+            {isHost && <Button wide onClick={() => resetToLobby('mafia', code, players.map((p) => p.id), { alive: true }).catch(fail)} style={{ marginTop: 16 }}>Play again</Button>}
+            <Button ghost wide onClick={leave} style={{ marginTop: 10 }}>Leave room</Button>
           </Card>
         </div>
       </main>
@@ -317,7 +317,7 @@ function MafiaApp({ uid, name }: { uid: string; name: string }) {
                 <VoteGrid
                   players={alivePlayers.filter((p) => p.id !== uid || (behavior !== 'kill' && behavior !== 'solo-kill'))}
                   selectedId={nightTarget}
-                  onVote={(id) => { setNightTarget(id); submitNightAction(code, uid, room.settings.round, id, behavior === 'solo-kill').catch(fail); }}
+                  onVote={(id) => { submitNightAction(code, uid, room.settings.round, id, behavior === 'solo-kill').catch(fail); }}
                 />
                 <p className="waiting-note">{actionLabel}</p>
               </div>
@@ -362,6 +362,9 @@ function MafiaApp({ uid, name }: { uid: string; name: string }) {
               {room.settings.lastDeaths?.length ? `${room.settings.lastDeaths.map((id) => players.find((p) => p.id === id)?.name).join(', ')} died in the night.` : 'No one died last night.'}
             </h2>
           </div>
+          {mySecret?.nightResult?.round === room.settings.round && (
+            <div className="investigate-result">{players.find((p) => p.id === mySecret.nightResult!.targetUid)?.name} is {mySecret.nightResult.isEvil ? 'MAFIA' : 'innocent'}.</div>
+          )}
           <Card>
             <h3>Alive ({alivePlayers.length})</h3>
             <PlayerList players={players} hostId={room.hostId} />
@@ -384,6 +387,13 @@ function MafiaApp({ uid, name }: { uid: string; name: string }) {
           {room.players[uid]?.alive ? (
             <VoteGrid players={alivePlayers} selectedId={myVote} onVote={(id) => castVote(code, uid, id).catch(fail)} />
           ) : <p className="hg-note">You're eliminated, watch the vote.</p>}
+          {isHost && alivePlayers.filter((p) => p.id.startsWith('local-') && !votes[p.id]).map((p) => (
+            <div key={p.id} style={{ marginTop: 16 }}>
+              <p className="hg-note">Vote for {p.name} (no phone):</p>
+              <VoteGrid players={alivePlayers} onVote={(id) => castVote(code, p.id, id).catch(fail)} />
+            </div>
+          ))}
+          {room.settings.tied && <p className="hg-error-text">Tie. Vote again.</p>}
           <p className="waiting-note">{Object.keys(votes).length}/{alivePlayers.length} voted</p>
           {isHost && <Button wide onClick={() => resolveVote(code, uid).catch(fail)} style={{ marginTop: 16 }}>Resolve vote</Button>}
           <ErrorText>{error}</ErrorText>

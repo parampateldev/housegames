@@ -24,7 +24,7 @@ export async function joinImposterRoom(code: string, player: Player) {
   const room = snap.val() as ImposterRoom | null;
   if (!room) throw new Error("No room with that code. Check the link or code and try again.");
   const players = room.players || {};
-  if (Object.keys(players).length >= 20) throw new Error('That room is full (20 players).');
+  if (!players[player.id] && Object.keys(players).length >= 40) throw new Error('That room is full (40 players).');
   const clash = Object.values(players).some((p) => p.id !== player.id && p.name.toLowerCase() === player.name.toLowerCase());
   if (clash) throw new Error('Someone in that room already has that name.');
   await joinRoom(NS, code, player);

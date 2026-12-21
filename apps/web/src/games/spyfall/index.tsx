@@ -1,15 +1,16 @@
 import { useEffect, useState } from 'react';
 import { useNavigate, useParams, Link } from 'react-router-dom';
-import { Button, Card, Field, TextInput, ErrorText, Timer, PlayerList, VoteGrid, useToast, RoomHeader, PlayerManager, HelpModal } from '@ui/index';
+import { Button, Card, Field, TextInput, ErrorText, Timer, PlayerList, VoteGrid, HoldToReveal, Stepper, RoomHeader, PlayerManager, HelpModal } from '@ui/index';
 import { RequireIdentity } from '../../auth/RequireIdentity';
-import { randomRoomCode, isValidRoomCode, getAllSecretsOnce, makeHost, addLocalPlayer } from '@fb/index';
+import { randomRoomCode, isValidRoomCode, makeHost, addLocalPlayer, resetToLobby } from '@fb/index';
 import {
   createSpyfallRoom, joinSpyfallRoom, watchSpyfallRoom, watchMySecretRole,
-  dealAndStart, castVote, clearVotes, revealLocationToAll, advancePhase,
+  dealAndStart, castVote, accuse, resolveSpyGuess, markTie, saveSpyfallSettings, watchLocalCards,
   leaveSpyfallRoom, kickSpyfallPlayer, type SpyfallRoom, type MySecret,
 } from './firebase';
-import { dealRound, tallyVote, type Player } from './game';
+import { dealRound, defaultSpies, tallyVote, type Player } from './game';
 import { LOCATIONS } from './locations';
+import { useHostStep } from '../../lib/useHostStep';
 import './spyfall.css';
 
 const CODE_LENGTH = 5;
@@ -20,17 +21,15 @@ export default function SpyfallGame() {
 
 function App({ uid, name }: { uid: string; name: string }) {
   const nav = useNavigate();
-  const toast = useToast();
   const { code: urlCode } = useParams();
   const startCode = urlCode && isValidRoomCode(urlCode.toUpperCase(), CODE_LENGTH) ? urlCode.toUpperCase() : '';
 
   const [screen, setScreen] = useState<'choose' | 'joinForm' | 'room'>(startCode ? 'room' : 'choose');
   const [code, setCode] = useState(startCode);
-  const [timerMinutes, setTimerMinutes] = useState(8);
   const [room, setRoom] = useState<SpyfallRoom | null>(null);
   const [secret, setSecretState] = useState<MySecret | null>(null);
   const [error, setError] = useState('');
-  const [voteTarget, setVoteTarget] = useState('');
+  const [place, setPlace] = useState('');
   const fail = (e: unknown) => setError(e instanceof Error ? e.message : String(e));
   const isHost = room?.hostId === uid;
 
@@ -48,7 +47,7 @@ function App({ uid, name }: { uid: string; name: string }) {
     setError('');
     const c = randomRoomCode(CODE_LENGTH);
     try {
-      await createSpyfallRoom(c, uid, { id: uid, name }, { timerSeconds: timerMinutes * 60 });
+      await createSpyfallRoom(c, uid, { id: uid, name }, { timerSeconds: 8 * 60 });
       setCode(c); nav(`/spyfall/${c}`); setScreen('room');
     } catch (e) { fail(e); }
   }
@@ -67,32 +66,34 @@ function App({ uid, name }: { uid: string; name: string }) {
     if (!room) return;
     setError('');
     try {
-      const playerIds = Object.keys(room.players || {});
-      const deal = dealRound(playerIds, LOCATIONS);
-      await clearVotes(code);
-      await dealAndStart(code, uid, deal, room.settings?.timerSeconds || timerMinutes * 60);
+      const ids = Object.keys(room.players || {});
+      await dealAndStart(code, room, dealRound(ids, LOCATIONS, Math.random, room.settings.spies ?? defaultSpies(ids.length)));
     } catch (e) { fail(e); }
   }
 
-  async function vote(target: string) {
-    setVoteTarget(target);
-    try { await castVote(code, uid, target); } catch (e) { fail(e); }
-  }
+  const vote = (voter: string, value: string) => castVote(code, voter, value).catch(fail);
+  const live = room?.phase === 'discussion' || room?.phase === 'spyGuess';
+  useEffect(() => { if (!live) setPlace(''); }, [live]);
 
-  // The host can read every player's secret (rules grant host-only reads on
-  // any uid's secret path), so resolution fetches all of them rather than
-  // relying on the host's OWN secret, which has no `location` at all in
-  // the one case that matters most: the host themselves being the spy.
+  // Host-only: cards of anyone without a phone, so they can be shown theirs.
+  const localIds = Object.keys(room?.players ?? {}).filter((id) => id.startsWith('local-')).join(',');
+  const [localCards, setLocalCards] = useState<Record<string, MySecret>>({});
+  useEffect(() => {
+    if (!isHost || !live || !localIds) { setLocalCards({}); return; }
+    return watchLocalCards(code, localIds.split(','), setLocalCards);
+  }, [isHost, live, localIds, code]);
+
+  // A spy may name the place at any point, and a caught spy must.
+  const named = live ? Object.values(room?.votes ?? {}).find((v) => v.startsWith('loc:')) : undefined;
+  useHostStep(isHost && room && named !== undefined ? () => resolveSpyGuess(code, room, named.slice(4)) : null);
+
   async function resolveVote() {
-    if (!room || !room.votes) return;
-    const { accusedId, tie } = tallyVote(room.votes);
-    if (tie || !accusedId) { await clearVotes(code); return; }
-    const allUids = Object.keys(room.players || {});
-    const allSecrets = await getAllSecretsOnce<MySecret>('spyfall', code, allUids);
-    const spyEntry = Object.entries(allSecrets).find(([, s]) => 'isSpy' in s && s.isSpy);
-    const locationEntry = Object.values(allSecrets).find((s) => 'location' in s && s.location) as { location: string } | undefined;
-    if (!spyEntry || !locationEntry) { setError('Could not resolve the round'); return; }
-    await revealLocationToAll(code, uid, allUids, locationEntry.location, spyEntry[0]);
+    if (!room?.votes) return;
+    try {
+      const { accusedId, tie } = tallyVote(Object.fromEntries(Object.entries(room.votes).filter(([, id]) => room.players[id])));
+      if (tie || !accusedId) await markTie(code);
+      else await accuse(code, room, accusedId);
+    } catch (e) { fail(e); }
   }
 
   function leave() {
@@ -110,7 +111,9 @@ function App({ uid, name }: { uid: string; name: string }) {
           <li><b>Everyone but the Spy is secretly told the same location</b> and a role there, say "Airplane: Pilot." The Spy is told nothing except the list of possible locations.</li>
           <li><b>Question each other.</b> Players ask each other about the location, trying to sound like they belong, while the Spy bluffs along without knowing where "there" is.</li>
           <li><b>Call a vote any time.</b> If the group accuses correctly and catches the Spy, the Spy gets one chance to guess the location. Guessing right still wins the round for the Spy.</li>
-          <li><b>Time runs out, or the group accuses wrong</b>, the Spy wins the round.</li>
+          <li><b>The Spy can stop the round</b> at any point to name the location. Right wins it for the Spy, wrong loses it.</li>
+          <li><b>If the group accuses the wrong person</b>, the Spy wins the round. When time runs out, vote.</li>
+          <li><b>With 12 or more players</b> there are two Spies, who know each other and win or lose together.</li>
           <li><b>Rotate</b> and play again with a new location and a new Spy.</li>
         </ol>
       </HelpModal>
@@ -181,9 +184,11 @@ function App({ uid, name }: { uid: string; name: string }) {
           />
           {isHost && (
             <>
-              <Field label={`Discussion timer, ${timerMinutes} min`}>
-                <input type="range" min={4} max={15} value={timerMinutes} onChange={(e) => setTimerMinutes(+e.target.value)} style={{ width: '100%', accentColor: 'var(--hg-rust)' }} />
+              <Field label={`Discussion timer, ${Math.round(room.settings.timerSeconds / 60)} min`}>
+                <input type="range" min={4} max={15} value={Math.round(room.settings.timerSeconds / 60)} onChange={(e) => saveSpyfallSettings(code, uid, { ...room.settings, timerSeconds: +e.target.value * 60 }).catch(fail)} style={{ width: '100%', accentColor: 'var(--hg-rust)' }} />
               </Field>
+              <div className="hg-field-label">Spies</div>
+              <Stepper value={room.settings.spies ?? defaultSpies(players.length)} min={1} max={Math.max(1, Math.floor(players.length / 4))} onChange={(spies) => saveSpyfallSettings(code, uid, { ...room.settings, spies }).catch(fail)} />
               <Button wide disabled={players.length < 3} onClick={startRound} style={{ marginTop: 16 }}>Deal & start</Button>
               {players.length < 3 && <p className="hg-note">Need at least 3 players.</p>}
             </>
@@ -195,55 +200,91 @@ function App({ uid, name }: { uid: string; name: string }) {
     );
   }
 
-  if (room.phase === 'discussion' || room.phase === 'vote') {
-    const isSpy = secret && 'isSpy' in secret && secret.isSpy;
+  const CardFace = ({ card }: { card: MySecret }) => (
+    <div className="role-card">
+      {card.isSpy ? (
+        <>
+          <div className="spy">You're the Spy</div>
+          {card.partners && <p>With you: {card.partners.join(', ')}</p>}
+        </>
+      ) : (
+        <>
+          <div className="loc">{card.location}</div>
+          <div className="role">{card.role}</div>
+        </>
+      )}
+    </div>
+  );
+  const Places = ({ spyId }: { spyId: string }) => (
+    <>
+      <div className="locations-list">
+        {LOCATIONS.map((l) => <button key={l.name} type="button" className={'hg-chip' + (place === l.name ? ' on' : '')} onClick={() => setPlace(l.name)}>{l.name}</button>)}
+      </div>
+      {place && <Button onClick={() => vote(spyId, `loc:${place}`)}>Guess {place}</Button>}
+    </>
+  );
+
+  if (room.phase === 'discussion' || room.phase === 'spyGuess') {
+    const accused = room.settings.accusedId;
+    const votes = room.votes ?? {};
     return (
       <main>{Header}
         <section style={{ padding: '2vh clamp(18px,5vw,72px)' }}>
-          {secret && !('revealed' in secret) && (
-            <div className="role-card">
-              {isSpy ? (
-                <>
-                  <div className="spy">You're the Spy</div>
-                  <p>Figure out the location before they figure out you.</p>
-                </>
-              ) : (
-                <>
-                  <div className="loc">{'location' in secret ? secret.location : ''}</div>
-                  <div className="role">{'role' in secret ? secret.role : ''}</div>
-                </>
-              )}
-            </div>
-          )}
-          {isSpy && (
-            <div className="locations-list">
-              {LOCATIONS.map((l) => <span key={l.name}>{l.name}</span>)}
-            </div>
-          )}
-          {room.settings?.discussionEndsAt && room.phase === 'discussion' && (
-            <div className="center"><Timer endsAt={room.settings.discussionEndsAt} /></div>
-          )}
-          <h3>Who's the spy?</h3>
-          <VoteGrid players={players} selectedId={voteTarget} onVote={vote} />
-          {isHost && (
-            <Button wide onClick={resolveVote} style={{ marginTop: 16 }}>Reveal result</Button>
+          {room.phase === 'spyGuess' ? (
+            <>
+              <h2>{room.players[accused!]?.name ?? 'The spy'} is a spy!</h2>
+              {accused === uid || (isHost && accused?.startsWith('local-')) ? <Places spyId={accused!} /> : <p className="hg-note">One guess at the location...</p>}
+              {isHost && accused !== uid && <Button ghost onClick={() => vote(uid, 'loc:')} style={{ marginTop: 12 }}>They pass</Button>}
+            </>
+          ) : (
+            <>
+              {room.settings.discussionEndsAt && <div className="center" style={{ margin: '10px 0' }}><Timer endsAt={room.settings.discussionEndsAt} /></div>}
+              {secret ? <HoldToReveal hidden={<Button wide>Hold to see your card</Button>} revealed={<CardFace card={secret} />} /> : <p className="hg-note">You're in from the next round.</p>}
+              {Object.entries(localCards).map(([id, card]) => (
+                <div key={id} style={{ marginTop: 10 }}>
+                  <HoldToReveal hidden={<Button ghost wide>Hold for {room.players[id]?.name} (no phone)</Button>} revealed={<CardFace card={card} />} />
+                </div>
+              ))}
+              <details style={{ margin: '16px 0' }}>
+                <summary>Locations</summary>
+                {secret?.isSpy ? <Places spyId={uid} /> : <div className="locations-list">{LOCATIONS.map((l) => <span key={l.name}>{l.name}</span>)}</div>}
+              </details>
+              <h3>Who's the spy? ({Object.keys(votes).length}/{players.length})</h3>
+              {room.settings.tied && <ErrorText>Tie. Vote again.</ErrorText>}
+              <VoteGrid players={players.filter((p) => p.id !== uid)} selectedId={votes[uid]} onVote={(id) => vote(uid, id)} />
+              {isHost && players.filter((p) => p.id.startsWith('local-') && !votes[p.id]).map((p) => (
+                <div key={p.id} style={{ marginTop: 16 }}>
+                  <p className="hg-note">Vote for {p.name} (no phone):</p>
+                  <VoteGrid players={players.filter((o) => o.id !== p.id)} onVote={(id) => vote(p.id, id)} />
+                </div>
+              ))}
+              {isHost && <Button wide disabled={!Object.keys(votes).length} onClick={resolveVote} style={{ marginTop: 16 }}>Reveal result</Button>}
+            </>
           )}
           <ErrorText>{error}</ErrorText>
+          <Button ghost wide onClick={leave} style={{ marginTop: 16 }}>Leave room</Button>
         </section>
       </main>
     );
   }
 
-  // results
-  const revealed = secret && 'revealed' in secret ? secret : null;
+  const result = room.settings.result;
   return (
     <main>{Header}
       <section className="center">
         <div className="hg-eyebrow">Round over</div>
-        <h2 style={{ fontFamily: 'var(--hg-font-display)', fontStyle: 'italic' }}>{revealed ? `The location was ${revealed.location}` : 'Resolving...'}</h2>
-        {revealed && <p className="hg-note">The spy was {players.find((p) => p.id === revealed.spyId)?.name ?? 'unknown'}.</p>}
-        {isHost && <Button onClick={() => advancePhase(code, uid, 'lobby')} style={{ marginTop: 16 }}>Back to lobby</Button>}
+        {result && (
+          <>
+            <h2>{result.winner === 'group' ? 'The group wins' : result.spies.length > 1 ? 'The spies win' : 'The spy wins'}</h2>
+            <p>The location was <b>{result.location}</b>.</p>
+            <p>{result.spies.length > 1 ? 'Spies' : 'Spy'}: <b>{result.spies.join(', ')}</b></p>
+            {result.accused && <p className="hg-note">{result.accused} was innocent.</p>}
+            {result.guess && <p className="hg-note">The spy guessed {result.guess}.</p>}
+          </>
+        )}
+        {isHost && <Button onClick={() => resetToLobby('spyfall', code, [], {}).catch(fail)} style={{ marginTop: 16 }}>Back to lobby</Button>}{' '}
         <Button ghost onClick={leave} style={{ marginTop: 10 }}>Leave room</Button>
+        <ErrorText>{error}</ErrorText>
       </section>
     </main>
   );

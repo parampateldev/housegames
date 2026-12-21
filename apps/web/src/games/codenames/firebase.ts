@@ -1,5 +1,5 @@
 import {
-  createRoom, joinRoom, watchRoom, setPhase, saveSettings, removePlayer, leaveRoom,
+  createRoom, joinRoom, watchRoom, commit, saveSettings, removePlayer, leaveRoom,
   setSecretsForMany, watchMySecret,
   db, type BaseRoom, type BasePlayer,
 } from '@fb/index';
@@ -15,7 +15,7 @@ export type CNSettings = {
   words: string[];
   revealed: boolean[];
   /** Once a cell is revealed, its color becomes public knowledge, this is what everyone (not just spymasters) sees for it. */
-  revealedColors: (CellColor | null)[];
+  revealedColors: (CellColor | 'hidden')[];
   turn: TeamColor;
   clueWord: string | null;
   clueNumber: number | null;
@@ -39,6 +39,11 @@ async function getRoom(code: string): Promise<CNRoom | null> {
   return snap.val() as CNRoom | null;
 }
 
+/** Settings and phase land together, so nobody sees the new turn on the old screen. */
+async function turnTo(code: string, phase: CNPhase, settings: CNSettings) {
+  await commit(NS, { [`rooms/${code}/settings`]: settings, [`rooms/${code}/phase`]: phase });
+}
+
 export async function createCNRoom(code: string, hostId: string, hostName: string) {
   await createRoom<CNSettings, CNPlayer>(NS, code, hostId, { id: hostId, name: hostName, team: null, spymaster: false }, {
     words: [], revealed: [], revealedColors: [], turn: 'red', clueWord: null, clueNumber: null, guessesLeft: 0, winner: null,
@@ -55,8 +60,14 @@ export function watchMyKey(code: string, uid: string, cb: (secret: CNKeySecret |
   return watchMySecret<CNKeySecret>(NS, code, uid, cb);
 }
 
+/** Changing sides gives up the spymaster seat, so it never ends up held by someone on the other team. */
 export async function joinTeam(code: string, uid: string, team: TeamColor) {
-  await update(ref(requireDb(), `${NS}/rooms/${code}/players/${uid}`), { team });
+  const room = await getRoom(code);
+  if (!room) return;
+  await update(ref(requireDb(), `${NS}/rooms/${code}/players/${uid}`), { team, spymaster: room.players[uid]?.spymaster === true && room.players[uid]?.team === team });
+  for (const field of ['redSpymaster', 'blueSpymaster'] as const) {
+    if (room.settings[field] === uid && field !== `${team}Spymaster`) await set(ref(requireDb(), `${NS}/rooms/${code}/settings/${field}`), null);
+  }
 }
 
 export async function becomeSpymaster(code: string, hostId: string, uid: string, team: TeamColor) {
@@ -67,29 +78,33 @@ export async function becomeSpymaster(code: string, hostId: string, uid: string,
   await update(ref(requireDb(), `${NS}/rooms/${code}/players/${uid}`), { spymaster: true, team });
 }
 
+/** The team's spymaster, or null if nobody has the seat or whoever had it left. */
+export function spymasterOf(room: CNRoom, team: TeamColor): string | null {
+  const uid = team === 'red' ? room.settings.redSpymaster : room.settings.blueSpymaster;
+  return uid && room.players[uid]?.team === team ? uid : null;
+}
+
 /** Host-only: builds the board, publishes public words, and sends the key to ONLY the two spymasters. */
 export async function startCNGame(code: string, hostId: string) {
   const room = await getRoom(code);
   if (room?.hostId !== hostId) throw new Error('Only the host can start');
-  if (!room.settings.redSpymaster || !room.settings.blueSpymaster) throw new Error('Both teams need a spymaster');
+  if (!spymasterOf(room, 'red') || !spymasterOf(room, 'blue')) throw new Error('Both teams need a spymaster');
 
   const { words, key, startingTeam } = buildBoard(CODENAMES_WORDS);
-  await setSecretsForMany<CNKeySecret>(NS, code, [room.settings.redSpymaster, room.settings.blueSpymaster], { key });
+  await setSecretsForMany<CNKeySecret>(NS, code, [room.settings.redSpymaster!, room.settings.blueSpymaster!], { key });
   const otherTeam: TeamColor = startingTeam === 'red' ? 'blue' : 'red';
-  await saveSettings<CNSettings>(NS, code, hostId, {
-    ...room.settings, words, revealed: Array(25).fill(false), revealedColors: Array(25).fill(null), turn: startingTeam,
+  await turnTo(code, 'clue', {
+    ...room.settings, words, revealed: Array(25).fill(false), revealedColors: Array(25).fill('hidden'), turn: startingTeam,
     clueWord: null, clueNumber: null, guessesLeft: 0, winner: null,
     [`${startingTeam}Remaining`]: 9, [`${otherTeam}Remaining`]: 8,
   } as CNSettings);
-  await setPhase(NS, code, hostId, 'clue');
 }
 
 /** The current team's spymaster gives a clue, this is public info. */
 export async function giveClue(code: string, hostId: string, word: string, number: number) {
   const room = await getRoom(code);
   if (!room) return;
-  await saveSettings<CNSettings>(NS, code, hostId, { ...room.settings, clueWord: word, clueNumber: number, guessesLeft: number + 1 });
-  await setPhase(NS, code, hostId, 'guessing');
+  await turnTo(code, 'guessing', { ...room.settings, clueWord: word, clueNumber: number, guessesLeft: number === 0 ? 25 : number + 1 });
 }
 
 /**
@@ -113,6 +128,7 @@ export async function resolveGuess(code: string, hostId: string, index: number) 
   const keySnap = await get(ref(requireDb(), `${NS}/secrets/${code}/${spymasterUid}`));
   const { key } = (keySnap.val() as CNKeySecret | null) ?? { key: [] };
   const color = key[index];
+  if (!color || room.settings.revealed[index]) return;
 
   const revealed = [...room.settings.revealed];
   const revealedColors = [...room.settings.revealedColors];
@@ -121,8 +137,7 @@ export async function resolveGuess(code: string, hostId: string, index: number) 
 
   if (color === 'assassin') {
     const winner = codenamesWinnerOnAssassinTap(room.settings.turn);
-    await saveSettings<CNSettings>(NS, code, hostId, { ...room.settings, revealed, revealedColors, winner, guessesLeft: 0 });
-    await setPhase(NS, code, hostId, 'gameOver');
+    await turnTo(code, 'gameOver', { ...room.settings, revealed, revealedColors, winner, guessesLeft: 0 });
     return;
   }
 
@@ -133,15 +148,13 @@ export async function resolveGuess(code: string, hostId: string, index: number) 
   const guessesLeft = correctForTurn ? room.settings.guessesLeft - 1 : 0;
 
   if (winner) {
-    await saveSettings<CNSettings>(NS, code, hostId, { ...room.settings, revealed, revealedColors, redRemaining, blueRemaining, winner, guessesLeft: 0 });
-    await setPhase(NS, code, hostId, 'gameOver');
+    await turnTo(code, 'gameOver', { ...room.settings, revealed, revealedColors, redRemaining, blueRemaining, winner, guessesLeft: 0 });
     return;
   }
 
   if (!correctForTurn || guessesLeft <= 0) {
     const nextTurn: TeamColor = room.settings.turn === 'red' ? 'blue' : 'red';
-    await saveSettings<CNSettings>(NS, code, hostId, { ...room.settings, revealed, revealedColors, redRemaining, blueRemaining, turn: nextTurn, clueWord: null, clueNumber: null, guessesLeft: 0 });
-    await setPhase(NS, code, hostId, 'clue');
+    await turnTo(code, 'clue', { ...room.settings, revealed, revealedColors, redRemaining, blueRemaining, turn: nextTurn, clueWord: null, clueNumber: null, guessesLeft: 0 });
     return;
   }
 
@@ -158,10 +171,9 @@ export function watchGuessVotes(code: string, cb: (votes: Record<string, string>
 
 export async function endTurn(code: string, hostId: string) {
   const room = await getRoom(code);
-  if (!room) return;
+  if (room?.phase !== 'guessing') return;
   const nextTurn: TeamColor = room.settings.turn === 'red' ? 'blue' : 'red';
-  await saveSettings<CNSettings>(NS, code, hostId, { ...room.settings, turn: nextTurn, clueWord: null, clueNumber: null, guessesLeft: 0 });
-  await setPhase(NS, code, hostId, 'clue');
+  await turnTo(code, 'clue', { ...room.settings, turn: nextTurn, clueWord: null, clueNumber: null, guessesLeft: 0 });
 }
 
 export async function leaveCNRoom(code: string, uid: string) {

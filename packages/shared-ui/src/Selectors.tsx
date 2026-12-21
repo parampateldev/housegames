@@ -53,17 +53,19 @@ export function Segmented<T extends string>({
 }
 
 export function Stepper({
-  value, onChange, min = 1, max = 20,
+  value, onChange, min = 1, max = 20, show = String,
 }: {
   value: number;
   onChange: (v: number) => void;
   min?: number;
   max?: number;
+  /** How to print the value, when it isn't the number itself. */
+  show?: (v: number) => string;
 }) {
   return (
     <div className="hg-stepper">
       <button type="button" disabled={value <= min} onClick={() => onChange(value - 1)}>−</button>
-      <span className="val">{value}</span>
+      <span className="val">{show(value)}</span>
       <button type="button" disabled={value >= max} onClick={() => onChange(value + 1)}>+</button>
     </div>
   );

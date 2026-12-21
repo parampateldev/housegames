@@ -7,10 +7,13 @@ export type MafiaSettings = {
   round: number;
   lastDeaths: string[];
   winner: 'town' | 'evil' | null;
+  /** Last vote was a tie, vote again. */
+  tied?: boolean;
+  /** Everyone's role by uid, published only once the game is over. */
+  finalRoles?: Record<string, string>;
 };
 
 const MANDATORY_BEHAVIORS: RoleBehavior[] = ['kill', 'investigate', 'protect'];
-const ONE_SHOT_BEHAVIORS: RoleBehavior[] = ['solo-kill', 'poison'];
 
 /** What a player's own secret holds. Role/team/behavior stay fixed for the
  *  whole game, whatever roster the host built in the lobby; nightAction and
@@ -29,12 +32,11 @@ export function mkPlayer(id: string, name: string): MafiaPlayer {
   return { id, name, alive: true };
 }
 
-/** Assembles the shared engine's night submissions straight from each acting player's own secret (which already carries their team and behavior). */
+/** Assembles the shared engine's night submissions from each acting player's own secret. A one-shot role's `usedOnce` is set together with its shot, so only the round decides whether an action counts: the shot lands the night it is fired and never again. */
 export function buildNightActions(secrets: Record<string, MafiaSecret>, round: number): NightSubmission[] {
   const submissions: NightSubmission[] = [];
   for (const [uid, secret] of Object.entries(secrets)) {
     if (!secret || secret.behavior === 'none' || secret.behavior === 'extra-vote') continue;
-    if (ONE_SHOT_BEHAVIORS.includes(secret.behavior) && secret.usedOnce) continue;
     const action = secret.nightAction;
     if (action && action.round === round && action.targetUid) {
       submissions.push({ uid, team: secret.team, behavior: secret.behavior, targetUid: action.targetUid });

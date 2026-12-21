@@ -1,12 +1,12 @@
 import {
-  createRoom, joinRoom, watchRoom, setPhase, saveSettings, updatePlayer, removePlayer, leaveRoom,
-  setSecret, clearSecret, watchMySecret,
+  createRoom, joinRoom, watchRoom, updatePlayer, removePlayer, leaveRoom,
+  setSecret, watchMySecret, commit, getAllSecretsOnce,
   db, type BaseRoom, type BasePlayer,
 } from '@fb/index';
 import { get, ref, set, onValue } from 'firebase/database';
 import {
-  assignSecretHitlerRoles, buildPolicyDeck, drawCards, tallySHVote, checkSHWinner, nextPresident,
-  type Role, type Policy,
+  assignSecretHitlerRoles, buildPolicyDeck, drawCards, tallySHVote, checkSHWinner, nextPresident, powerFor, partyOf,
+  type Role, type Policy, type Power,
 } from './game';
 
 const NS = 'secretHitler';
@@ -16,7 +16,7 @@ const NS = 'secretHitler';
 const DECK_KEY = '_deck';
 
 export type SHPlayer = BasePlayer & { alive: boolean };
-export type SHPhase = 'lobby' | 'nominate' | 'vote' | 'legislativePresident' | 'legislativeChancellor' | 'gameOver';
+export type SHPhase = 'lobby' | 'nominate' | 'vote' | 'legislativePresident' | 'legislativeChancellor' | 'veto' | Power | 'gameOver';
 export type SHSettings = {
   playerOrder: string[];
   presidentId: string;
@@ -27,9 +27,30 @@ export type SHSettings = {
   electionTracker: number;
   lastEnacted: Policy | null;
   winner: 'liberal' | 'fascist' | null;
+  lastPresidentId?: string | null;
+  lastChancellorId?: string | null;
+  lastExecuted?: string | null;
+  /** Who has been investigated. Public, as at the table: nobody may be investigated twice. */
+  investigated?: string[];
+  lastInvestigation?: { by: string; target: string } | null;
+  /** Set by a special election: the presidency goes back to the left of this player afterwards. */
+  returnTo?: string | null;
+  /** The president said no to a veto this session, so the chancellor must enact. */
+  vetoRefused?: boolean;
+  /** Everyone's role by uid, published only once the game is over. */
+  finalRoles?: Record<string, Role>;
 };
 export type SHRoom = BaseRoom<SHSettings, SHPlayer> & { phase: SHPhase };
-export type SHRoleSecret = { role: Role; teammates: string[] };
+export type SHRoleSecret = {
+  role: Role;
+  teammates?: string[];
+  cards?: Policy[];
+  /** What this player's investigations turned up, by uid. */
+  seen?: Record<string, Policy>;
+  /** The top three policies, while this player is peeking at them. */
+  peek?: Policy[];
+};
+type Deck = { deck: Policy[]; drawIndex: number };
 
 function requireDb() {
   if (!db) throw new Error('Firebase is not configured');
@@ -38,6 +59,15 @@ function requireDb() {
 async function getRoom(code: string): Promise<SHRoom | null> {
   const snap = await get(ref(requireDb(), `${NS}/rooms/${code}`));
   return snap.val() as SHRoom | null;
+}
+async function getDeck(code: string): Promise<Deck> {
+  const snap = await get(ref(requireDb(), `${NS}/secrets/${code}/${DECK_KEY}`));
+  return (snap.val() as Deck | null) ?? { deck: buildPolicyDeck(), drawIndex: 0 };
+}
+
+/** Settings, phase and any extra paths land together, so no screen ever shows a half-made move. */
+async function advance(code: string, settings: SHSettings, phase: SHPhase, extra: Record<string, unknown> = {}) {
+  await commit(NS, { [`rooms/${code}/settings`]: JSON.parse(JSON.stringify(settings)), [`rooms/${code}/phase`]: phase, ...extra });
 }
 
 export async function createSHRoom(code: string, hostId: string, hostName: string) {
@@ -48,7 +78,7 @@ export async function createSHRoom(code: string, hostId: string, hostName: strin
 }
 
 export async function joinSHRoom(code: string, uid: string, name: string) {
-  await joinRoom<SHPlayer>(NS, code, { id: uid, name, alive: true });
+  await joinRoom<SHPlayer>(NS, code, { id: uid, name, alive: true }, (room) => ({ alive: room.phase === 'lobby' }));
 }
 
 export function watchSHRoom(code: string, cb: (r: SHRoom | null) => void, onError?: (m: string) => void) {
@@ -58,8 +88,8 @@ export function watchSHRoom(code: string, cb: (r: SHRoom | null) => void, onErro
 export function watchMyRole(code: string, uid: string, cb: (secret: SHRoleSecret | null) => void) {
   return watchMySecret<SHRoleSecret>(NS, code, uid, cb);
 }
-export function watchMyDraw(code: string, uid: string, cb: (secret: { cards: Policy[] } | null) => void) {
-  return watchMySecret<{ cards: Policy[] }>(NS, code, uid, cb);
+export function watchMyDraw(code: string, uid: string, cb: (secret: SHRoleSecret | null) => void) {
+  return watchMySecret<SHRoleSecret>(NS, code, uid, cb);
 }
 
 /** Host-only: assigns roles, builds the deck, and starts the first round. */
@@ -74,36 +104,83 @@ export async function startGame(code: string, hostId: string) {
     role: roles[uid],
     teammates: (teamSeenBy[uid] ?? []).map((id) => room.players[id]?.name).filter(Boolean) as string[],
   })));
-
-  const deck = buildPolicyDeck();
-  await setSecret(NS, code, DECK_KEY, { deck, drawIndex: 0 });
+  await setSecret(NS, code, DECK_KEY, { deck: buildPolicyDeck(), drawIndex: 0 });
 
   const order = [...playerIds].sort(() => Math.random() - 0.5);
-  await saveSettings<SHSettings>(NS, code, hostId, {
+  await advance(code, {
     playerOrder: order, presidentId: order[0], chancellorNomineeId: null, chancellorId: null,
     liberalPolicies: 0, fascistPolicies: 0, electionTracker: 0, lastEnacted: null, winner: null,
-  });
-  await setPhase(NS, code, hostId, 'nominate');
+  }, 'nominate', { [`rooms/${code}/votes`]: null });
 }
 
-export async function nominateChancellor(code: string, hostId: string, nomineeId: string) {
+const aliveIds = (room: SHRoom) => Object.values(room.players).filter((p) => p.alive).map((p) => p.id);
+const cardsPath = (code: string, uid: string) => `secrets/${code}/${uid}/cards`;
+
+/** The next president, and the end of any special election. `gone` is someone just executed. */
+function nextTerm(room: SHRoom, gone?: string): Pick<SHSettings, 'presidentId' | 'returnTo'> {
+  const from = room.settings.returnTo ?? room.settings.presidentId;
+  const eligible = aliveIds(room).filter((id) => id !== gone);
+  return { presidentId: nextPresident(room.settings.playerOrder, from, eligible), returnTo: null };
+}
+
+async function readRoles(code: string, room: SHRoom): Promise<Record<string, Role>> {
+  const secrets = await getAllSecretsOnce<SHRoleSecret>(NS, code, Object.keys(room.players));
+  return Object.fromEntries(Object.entries(secrets).map(([uid, s]) => [uid, s.role]));
+}
+
+async function finish(code: string, room: SHRoom, changes: Partial<SHSettings> & { winner: 'liberal' | 'fascist' }) {
+  await advance(code, { ...room.settings, ...changes, finalRoles: await readRoles(code, room) }, 'gameOver');
+}
+
+/** Three failed governments in a row: the top policy goes straight in, with no power, and term limits reset. */
+async function chaos(code: string, room: SHRoom, extra: Record<string, unknown> = {}) {
+  const { deck, drawIndex } = await getDeck(code);
+  const { cards: [forced], nextDeck, nextDrawIndex } = drawCards(deck, drawIndex, 1);
+  const liberalPolicies = room.settings.liberalPolicies + (forced === 'liberal' ? 1 : 0);
+  const fascistPolicies = room.settings.fascistPolicies + (forced === 'fascist' ? 1 : 0);
+  const deckPatch = { [`secrets/${code}/${DECK_KEY}`]: { deck: nextDeck, drawIndex: nextDrawIndex }, ...extra };
+  const winner = checkSHWinner({ liberalPolicies, fascistPolicies, chancellorId: null, roles: {} });
+  if (winner) {
+    await commit(NS, deckPatch);
+    await finish(code, room, { winner, liberalPolicies, fascistPolicies, lastEnacted: forced });
+    return;
+  }
+  await advance(code, {
+    ...room.settings, ...nextTerm(room), electionTracker: 0, liberalPolicies, fascistPolicies, lastEnacted: forced,
+    chancellorNomineeId: null, chancellorId: null, lastPresidentId: null, lastChancellorId: null, vetoRefused: false,
+  }, 'nominate', deckPatch);
+}
+
+/** A government that went nowhere: the tracker moves, and at three the top policy is enacted. */
+async function failedGovernment(code: string, room: SHRoom, extra: Record<string, unknown> = {}) {
+  const tracker = room.settings.electionTracker + 1;
+  if (tracker >= 3) { await chaos(code, room, extra); return; }
+  await advance(code, {
+    ...room.settings, ...nextTerm(room), electionTracker: tracker, chancellorNomineeId: null, chancellorId: null, vetoRefused: false,
+  }, 'nominate', extra);
+}
+
+/** Host-only: moves on when the acting president or chancellor has left the room. */
+export async function skipGovernment(code: string) {
   const room = await getRoom(code);
-  if (room?.hostId !== hostId) throw new Error('Only the host can advance nomination');
-  await saveSettings<SHSettings>(NS, code, hostId, { ...room.settings, chancellorNomineeId: nomineeId });
-  await setPhase(NS, code, hostId, 'vote');
+  if (!room) return;
+  await advance(code, { ...room.settings, ...nextTerm(room), chancellorNomineeId: null }, 'nominate', { [`rooms/${code}/votes`]: null });
+}
+
+export async function nominateChancellor(code: string, nomineeId: string) {
+  const room = await getRoom(code);
+  if (!room) return;
+  await advance(code, { ...room.settings, chancellorNomineeId: nomineeId }, 'vote');
 }
 
 /**
- * Reused across three different moments (ja/nein vote, president's nominee
- * pick, president/chancellor's discard index) since all three are just "one
- * player writes one string to their own uid, host reacts to it", same
- * shape, same rule (`votes/$uid` is self-writable), no reason for three
- * separate paths.
+ * One path for every choice: a vote, the president's nominee, a discard, a
+ * power's target. One player writes one string to their own uid, the host
+ * reacts to it.
  */
 export async function submitChoice(code: string, uid: string, value: string) {
   await set(ref(requireDb(), `${NS}/rooms/${code}/votes/${uid}`), value);
 }
-export const castVote = submitChoice;
 
 export function watchVotes(code: string, cb: (votes: Record<string, string>) => void) {
   return onValue(ref(requireDb(), `${NS}/rooms/${code}/votes`), (snap) => cb((snap.val() as Record<string, string> | null) ?? {}));
@@ -111,87 +188,123 @@ export function watchVotes(code: string, cb: (votes: Record<string, string>) => 
 
 /** Host-only: clears specific voters' entries (each has its own host-writable rule; there's no single rule for the whole `votes` node). */
 export async function clearVotes(code: string, uids: string[]) {
-  const { update } = await import('firebase/database');
   const patch: Record<string, null> = {};
-  for (const uid of uids) patch[`${NS}/rooms/${code}/votes/${uid}`] = null;
-  await update(ref(requireDb()), patch);
+  for (const uid of uids) patch[`rooms/${code}/votes/${uid}`] = null;
+  await commit(NS, patch);
 }
 
 /** Host-only: tallies the vote (call once every alive player has voted) and advances the round. */
-export async function resolveVote(code: string, hostId: string, votes: Record<string, 'ja' | 'nein'>) {
+export async function resolveVote(code: string, votes: Record<string, 'ja' | 'nein'>) {
   const room = await getRoom(code);
-  if (room?.hostId !== hostId) throw new Error('Only the host can resolve the vote');
-  const { passed } = tallySHVote(votes);
+  if (!room) return;
+  if (!tallySHVote(votes).passed) { await failedGovernment(code, room); return; }
 
-  if (!passed) {
-    const tracker = room.settings.electionTracker + 1;
-    if (tracker >= 3) {
-      const deckSnap = await get(ref(requireDb(), `${NS}/secrets/${code}/${DECK_KEY}`));
-      const { deck, drawIndex } = (deckSnap.val() as { deck: Policy[]; drawIndex: number }) ?? { deck: buildPolicyDeck(), drawIndex: 0 };
-      const { cards, nextDeck, nextDrawIndex } = drawCards(deck, drawIndex, 1);
-      await setSecret(NS, code, DECK_KEY, { deck: nextDeck, drawIndex: nextDrawIndex });
-      const forced = cards[0];
-      const nextLiberal = room.settings.liberalPolicies + (forced === 'liberal' ? 1 : 0);
-      const nextFascist = room.settings.fascistPolicies + (forced === 'fascist' ? 1 : 0);
-      const winner = checkSHWinner({ liberalPolicies: nextLiberal, fascistPolicies: nextFascist, chancellorId: null, roles: {} });
-      const nextPres = nextPresident(room.settings.playerOrder, room.settings.presidentId);
-      await saveSettings<SHSettings>(NS, code, hostId, {
-        ...room.settings, electionTracker: 0, liberalPolicies: nextLiberal, fascistPolicies: nextFascist,
-        lastEnacted: forced, winner, presidentId: nextPres, chancellorNomineeId: null,
-      });
-      await setPhase(NS, code, hostId, winner ? 'gameOver' : 'nominate');
-      return;
-    }
-    const nextPres = nextPresident(room.settings.playerOrder, room.settings.presidentId);
-    await saveSettings<SHSettings>(NS, code, hostId, { ...room.settings, electionTracker: tracker, presidentId: nextPres, chancellorNomineeId: null });
-    await setPhase(NS, code, hostId, 'nominate');
-    return;
-  }
+  // Electing Hitler chancellor once 3 fascist policies are down ends it on the spot, before any cards are drawn.
+  const elected = room.settings.chancellorNomineeId!;
+  const winner = checkSHWinner({ liberalPolicies: room.settings.liberalPolicies, fascistPolicies: room.settings.fascistPolicies, chancellorId: elected, roles: await readRoles(code, room) });
+  if (winner) { await finish(code, room, { winner, chancellorId: elected }); return; }
 
-  const deckSnap = await get(ref(requireDb(), `${NS}/secrets/${code}/${DECK_KEY}`));
-  const { deck, drawIndex } = (deckSnap.val() as { deck: Policy[]; drawIndex: number }) ?? { deck: buildPolicyDeck(), drawIndex: 0 };
+  const { deck, drawIndex } = await getDeck(code);
   const { cards, nextDeck, nextDrawIndex } = drawCards(deck, drawIndex, 3);
-  await setSecret(NS, code, DECK_KEY, { deck: nextDeck, drawIndex: nextDrawIndex });
-  await setSecret(NS, code, room.settings.chancellorNomineeId!, { cards });
-  await saveSettings<SHSettings>(NS, code, hostId, { ...room.settings, chancellorId: room.settings.chancellorNomineeId, electionTracker: 0 });
-  await setPhase(NS, code, hostId, 'legislativePresident');
+  await advance(code, {
+    ...room.settings, chancellorId: elected, electionTracker: 0, vetoRefused: false,
+    lastPresidentId: room.settings.presidentId, lastChancellorId: elected,
+  }, 'legislativePresident', {
+    [`secrets/${code}/${DECK_KEY}`]: { deck: nextDeck, drawIndex: nextDrawIndex },
+    [cardsPath(code, room.settings.presidentId)]: cards,
+  });
 }
 
 /** President discards one of their 3 cards; the other 2 go to the chancellor. Host-brokered. */
-export async function presidentDiscard(code: string, hostId: string, presidentId: string, discardIndex: number) {
+export async function presidentDiscard(code: string, presidentId: string, discardIndex: number) {
   const room = await getRoom(code);
-  if (room?.hostId !== hostId) throw new Error('Only the host can broker the discard');
-  const drawSnap = await get(ref(requireDb(), `${NS}/secrets/${code}/${presidentId}`));
-  const { cards } = (drawSnap.val() as { cards: Policy[] }) ?? { cards: [] };
+  if (!room) return;
+  const drawSnap = await get(ref(requireDb(), `${NS}/secrets/${code}/${presidentId}/cards`));
+  const cards = (drawSnap.val() as Policy[] | null) ?? [];
   const remaining = cards.filter((_, i) => i !== discardIndex);
-  await clearSecret(NS, code, presidentId);
-  await setSecret(NS, code, room.settings.chancellorId!, { cards: remaining });
-  await setPhase(NS, code, hostId, 'legislativeChancellor');
+  await advance(code, room.settings, 'legislativeChancellor', { [cardsPath(code, presidentId)]: null, [cardsPath(code, room.settings.chancellorId!)]: remaining });
 }
 
-/** Chancellor discards one of their 2 cards; the last is enacted. Host-brokered. */
-export async function chancellorDiscard(code: string, hostId: string, chancellorId: string, discardIndex: number) {
+/** Chancellor discards one of their 2 cards; the last is enacted, and may hand the president a power. Host-brokered. */
+export async function chancellorDiscard(code: string, chancellorId: string, discardIndex: number) {
   const room = await getRoom(code);
-  if (room?.hostId !== hostId) throw new Error('Only the host can broker the enactment');
-  const drawSnap = await get(ref(requireDb(), `${NS}/secrets/${code}/${chancellorId}`));
-  const { cards } = (drawSnap.val() as { cards: Policy[] }) ?? { cards: [] };
+  if (!room) return;
+  const drawSnap = await get(ref(requireDb(), `${NS}/secrets/${code}/${chancellorId}/cards`));
+  const cards = (drawSnap.val() as Policy[] | null) ?? [];
   const enacted = cards.filter((_, i) => i !== discardIndex)[0];
-  await clearSecret(NS, code, chancellorId);
+  const clear = { [cardsPath(code, chancellorId)]: null };
 
-  const nextLiberal = room.settings.liberalPolicies + (enacted === 'liberal' ? 1 : 0);
-  const nextFascist = room.settings.fascistPolicies + (enacted === 'fascist' ? 1 : 0);
+  const liberalPolicies = room.settings.liberalPolicies + (enacted === 'liberal' ? 1 : 0);
+  const fascistPolicies = room.settings.fascistPolicies + (enacted === 'fascist' ? 1 : 0);
+  const played = { liberalPolicies, fascistPolicies, lastEnacted: enacted, chancellorNomineeId: null, vetoRefused: false };
+  const winner = checkSHWinner({ liberalPolicies, fascistPolicies, chancellorId: null, roles: {} });
+  if (winner) { await commit(NS, clear); await finish(code, room, { ...played, winner }); return; }
 
-  const roleSnaps = await Promise.all(Object.keys(room.players).map((uid) => get(ref(requireDb(), `${NS}/secrets/${code}/${uid}`))));
-  const roles: Record<string, Role> = {};
-  Object.keys(room.players).forEach((uid, i) => { const v = roleSnaps[i].val() as SHRoleSecret | null; if (v) roles[uid] = v.role; });
+  const power = enacted === 'fascist' ? powerFor(room.settings.playerOrder.length, fascistPolicies) : null;
+  if (!power) { await advance(code, { ...room.settings, ...played, ...nextTerm(room) }, 'nominate', clear); return; }
 
-  const winner = checkSHWinner({ liberalPolicies: nextLiberal, fascistPolicies: nextFascist, chancellorId, roles });
-  const nextPres = nextPresident(room.settings.playerOrder, room.settings.presidentId);
-  await saveSettings<SHSettings>(NS, code, hostId, {
-    ...room.settings, liberalPolicies: nextLiberal, fascistPolicies: nextFascist, lastEnacted: enacted,
-    winner, presidentId: nextPres, chancellorNomineeId: null,
-  });
-  await setPhase(NS, code, hostId, winner ? 'gameOver' : 'nominate');
+  // The president keeps the presidency until they've used the power.
+  const extra: Record<string, unknown> = { ...clear };
+  if (power === 'peek') {
+    const { deck, drawIndex } = await getDeck(code);
+    // Drawing without moving the index: these really are the next three, reshuffle included.
+    const { cards: top, nextDeck } = drawCards(deck, drawIndex, 3);
+    extra[`secrets/${code}/${DECK_KEY}`] = { deck: nextDeck, drawIndex: nextDeck === deck ? drawIndex : 0 };
+    extra[`secrets/${code}/${room.settings.presidentId}/peek`] = top;
+  }
+  await advance(code, { ...room.settings, ...played }, power, extra);
+}
+
+/** The chancellor asks to throw out both cards. Only once five fascist policies are down. */
+export async function proposeVeto(code: string) {
+  const room = await getRoom(code);
+  if (room?.phase !== 'legislativeChancellor' || room.settings.vetoRefused) return;
+  await advance(code, room.settings, 'veto');
+}
+
+/** The president's answer. Yes discards both cards and counts as a failed government. No sends it back to the chancellor. */
+export async function answerVeto(code: string, agree: boolean) {
+  const room = await getRoom(code);
+  if (room?.phase !== 'veto') return;
+  if (!agree) { await advance(code, { ...room.settings, vetoRefused: true }, 'legislativeChancellor'); return; }
+  await failedGovernment(code, room, { [cardsPath(code, room.settings.chancellorId!)]: null });
+}
+
+/** The president learns one player's party, in secret. Nobody can be investigated twice. */
+export async function investigate(code: string, targetId: string) {
+  const room = await getRoom(code);
+  if (!room?.players[targetId] || room.settings.investigated?.includes(targetId)) return;
+  const roles = await readRoles(code, room);
+  const president = room.settings.presidentId;
+  await advance(code, {
+    ...room.settings, ...nextTerm(room),
+    investigated: [...(room.settings.investigated ?? []), targetId],
+    lastInvestigation: { by: president, target: targetId },
+  }, 'nominate', { [`secrets/${code}/${president}/seen/${targetId}`]: partyOf(roles[targetId]) });
+}
+
+/** The president has seen the top three. */
+export async function endPeek(code: string) {
+  const room = await getRoom(code);
+  if (!room) return;
+  await advance(code, { ...room.settings, ...nextTerm(room) }, 'nominate', { [`secrets/${code}/${room.settings.presidentId}/peek`]: null });
+}
+
+/** The president picks the next president. Afterwards it carries on from the left of whoever called it. */
+export async function specialElection(code: string, targetId: string) {
+  const room = await getRoom(code);
+  if (!room?.players[targetId]?.alive || targetId === room.settings.presidentId) return;
+  await advance(code, { ...room.settings, presidentId: targetId, returnTo: room.settings.presidentId }, 'nominate');
+}
+
+/** The president's bullet after the 4th and 5th fascist policies. Killing Hitler wins it for the liberals. */
+export async function execute(code: string, targetId: string) {
+  const room = await getRoom(code);
+  if (!room?.players[targetId]) return;
+  await updatePlayer<SHPlayer>(NS, code, targetId, { alive: false });
+  const roles = await readRoles(code, room);
+  if (roles[targetId] === 'hitler') { await finish(code, room, { winner: 'liberal', lastExecuted: targetId }); return; }
+  await advance(code, { ...room.settings, ...nextTerm(room, targetId), lastExecuted: targetId }, 'nominate');
 }
 
 export async function leaveSHRoom(code: string, uid: string) {

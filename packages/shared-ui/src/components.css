@@ -205,3 +205,12 @@
 @media (max-width: 480px) {
   .hg-banner { flex-direction: column; align-items: flex-start; }
 }
+
+.hg-teams { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin: 14px 0; }
+.hg-team { border: 1px solid var(--hg-border); border-top: 4px solid var(--hg-rust); border-radius: 10px; padding: 12px; min-width: 0; }
+.hg-team.B { border-top-color: var(--hg-error); }
+.hg-team h3 { margin: 0 0 8px; font-size: 14px; display: flex; justify-content: space-between; }
+.hg-team ul { list-style: none; margin: 0; padding: 0; }
+.hg-team li { display: flex; justify-content: space-between; align-items: center; gap: 6px; font-size: 14px; padding: 4px 0; }
+.hg-team li span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hg-team .hg-mini-btn { padding: 4px 9px; font-size: 11px; }

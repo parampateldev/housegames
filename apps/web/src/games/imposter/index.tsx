@@ -60,7 +60,7 @@ function Home({ onLocal, onOnline }: { onLocal: () => void; onOnline: () => void
         <p className="hg-lead">Everyone gets the same secret word except the imposter. Give clues, call out the bluff, vote them out.</p>
         <div className="actions">
           <Button onClick={onLocal}>Pass &amp; Play</Button>
-          <Button ghost onClick={onOnline}>Create online room</Button>
+          <Button ghost onClick={onOnline}>Online room</Button>
         </div>
         <p className="hg-note" style={{ marginTop: 18 }}>{WORD_COUNT.toLocaleString()}+ words · {CAT_NAMES.length} categories · hint levels · pass-and-play or online rooms</p>
       </section>
@@ -102,7 +102,7 @@ function LocalGame({ onExit }: { onExit: () => void }) {
   function addPlayer(name: string) {
     const n = name.trim();
     if (!n) return;
-    if (L.players.length >= 20) { toast('Max 20 players'); return; }
+    if (L.players.length >= 40) { toast('Max 40 players'); return; }
     if (L.players.some((p) => p.name.toLowerCase() === n.toLowerCase())) { toast('That name is taken'); return; }
     setL((s) => ({ ...s, players: [...s.players, { id: 'p' + Math.random().toString(36).slice(2, 9), name: n }] }));
     setNameDraft('');
@@ -298,6 +298,7 @@ function OnlineGame({ uid, name, onExit }: { uid: string; name: string; onExit: 
   const [room, setRoom] = useState<ImposterRoom | null>(null);
   const [secret, setSecretState] = useState<Secret | null>(null);
   const [error, setError] = useState('');
+  const [joinDraft, setJoinDraft] = useState('');
   const [clueDraft, setClueDraft] = useState('');
   const [guessDraft, setGuessDraft] = useState('');
   const [showCard, setShowCard] = useState(false);
@@ -345,11 +346,12 @@ function OnlineGame({ uid, name, onExit }: { uid: string; name: string; onExit: 
         } else {
           const allSecrets = await getAllImposterSecrets(code, Object.keys(room.players || {}));
           const impNames = Object.entries(allSecrets).filter(([, s]) => s.role === 'imposter').map(([id]) => room.players[id]?.name ?? '?');
-          const mySecret = allSecrets[uid];
+          // Not the host's own card: the host may be an imposter, who has no word.
+          const word = Object.values(allSecrets).find((s) => s.role === 'crew')?.word;
           await saveImposterSettings(code, room.hostId, {
             ...room.settings,
             voteNote: null,
-            result: { accused, accusedName: accName, wasImposter: false, outcome: 'imposter', word: mySecret?.word, imposterNames: impNames },
+            result: { accused, accusedName: accName, wasImposter: false, outcome: 'imposter', word, imposterNames: impNames },
           });
           await setRoomPhase(code, room.hostId, 'results');
         }
@@ -364,7 +366,7 @@ function OnlineGame({ uid, name, onExit }: { uid: string; name: string; onExit: 
       const accUid = room.settings.result?.accused;
       if (!accUid) return;
       const secrets = await getAllImposterSecrets(code, Object.keys(room.players || {}));
-      const word = secrets[accUid]?.word ?? '';
+      const word = Object.values(secrets).find((s) => s.role === 'crew')?.word ?? '';
       const g = room.settings.guess?.text ?? '';
       const ok = guessMatches(g, word);
       const impNames = Object.entries(secrets).filter(([, s]) => s.role === 'imposter').map(([id]) => room.players[id]?.name ?? '?');
@@ -375,6 +377,17 @@ function OnlineGame({ uid, name, onExit }: { uid: string; name: string; onExit: 
       await setRoomPhase(code, room.hostId, 'results');
     })();
   }, [isHost, room?.phase, room?.settings.guess, code]);
+
+  // A fresh round starts with empty boxes, not last round's clue and guess.
+  useEffect(() => { setClueDraft(''); setGuessDraft(''); }, [room?.settings.round?.num]);
+
+  // Host-only: cards for players without a phone, shown to them on this screen.
+  const localIds = Object.keys(room?.players ?? {}).filter((id) => id.startsWith('local-')).join(',');
+  const [localCards, setLocalCards] = useState<Record<string, Secret>>({});
+  useEffect(() => {
+    if (!isHost || room?.phase !== 'card' || !localIds) { setLocalCards({}); return; }
+    getAllImposterSecrets(code, localIds.split(',')).then(setLocalCards).catch(() => {});
+  }, [isHost, room?.phase, localIds, code]);
 
   async function createRoomFlow() {
     setError('');
@@ -437,9 +450,11 @@ function OnlineGame({ uid, name, onExit }: { uid: string; name: string; onExit: 
         <Header onHome={onExit} />
         <Card>
           <button className="hg-back" onClick={onExit}>← Back</button>
-          <h2 style={{ fontFamily: 'var(--hg-font-display)', fontStyle: 'italic' }}>Create a room</h2>
+          <h2 style={{ fontFamily: 'var(--hg-font-display)', fontStyle: 'italic' }}>Online room</h2>
           <p className="hg-note" style={{ marginTop: 0 }}>Everyone joins from their own phone with your link.</p>
           <Button wide onClick={createRoomFlow} style={{ marginTop: 18 }}>Create room</Button>
+          <Field label="Room code"><TextInput value={joinDraft} onChange={(e) => setJoinDraft(e.target.value.toUpperCase())} maxLength={CODE_LENGTH} /></Field>
+          <Button ghost wide onClick={() => joinRoomFlow(joinDraft)} style={{ marginTop: 14 }}>Join room</Button>
           <ErrorText>{error}</ErrorText>
         </Card>
       </main>
@@ -538,6 +553,13 @@ function OnlineGame({ uid, name, onExit }: { uid: string; name: string; onExit: 
           <Button ghost wide style={{ marginTop: 22 }} onClick={() => setReady(code, uid, !room.players[uid]?.ready)}>
             {room.players[uid]?.ready ? "✓ You're ready" : "Got it, I'm ready"}
           </Button>
+          {Object.entries(localCards).map(([id, card]) => (
+            <HoldToReveal
+              key={id}
+              hidden={<button className="hg-btn hg-ghost hg-wide" style={{ marginTop: 10 }}>Hold for {room.players[id]?.name} (no phone)</button>}
+              revealed={<RevealCard word={card.role === 'crew' ? card.word : undefined} role={card.role === 'imposter' ? 'You are the IMPOSTER' : undefined} />}
+            />
+          ))}
           <p className="hg-note" style={{ textAlign: 'center', marginTop: 14 }}>{ready} of {players.length} ready</p>
           {isHost && <Button wide style={{ marginTop: 8 }} onClick={() => setRoomPhase(code, uid, 'clues')}>Start clues ({ready}/{players.length})</Button>}
           <button className="leavebtn" style={{ marginTop: 18, display: 'block', marginInline: 'auto' }} onClick={leave}>Leave room</button>
@@ -639,7 +661,7 @@ function OnlineGame({ uid, name, onExit }: { uid: string; name: string; onExit: 
 
   function sendGuess() {
     if (!guessDraft.trim()) { toast('Type a guess first'); return; }
-    saveImposterSettings(code, uid, { ...room!.settings, guess: { text: guessDraft.trim(), by: uid } }).catch(fail);
+    saveImposterSettings(code, room!.hostId, { ...room!.settings, guess: { text: guessDraft.trim(), by: uid } }).catch(fail);
   }
 
   function sendGuessFor(targetUid: string) {

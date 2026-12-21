@@ -1,5 +1,5 @@
 import {
-  createRoom, joinRoom, watchRoom, setPhase, saveSettings, updatePlayer, removePlayer, leaveRoom,
+  createRoom, joinRoom, commit, watchRoom, setPhase, saveSettings, updatePlayer, removePlayer, leaveRoom,
   setSecret, watchMySecret, clearSecret,
   db,
   type BaseRoom,
@@ -11,7 +11,7 @@ import type { Player, Settings, Stroke } from './game';
 
 const NS = 'pictionary';
 
-export type PictionaryRoom = BaseRoom<Settings, Player>;
+export type PictionaryRoom = BaseRoom<Settings, Player> & { votes?: Record<string, string> };
 export type Word = { word: string; category: string };
 
 function requireDb() {
@@ -41,6 +41,13 @@ export async function setRoundWord(code: string, artistId: string, word: Word) {
 
 export function watchMyWord(code: string, uid: string, cb: (word: Word | null) => void) {
   return watchMySecret<Word>(NS, code, uid, cb);
+}
+
+export async function sendGuess(code: string, uid: string, guess: string) {
+  await commit(NS, { [`rooms/${code}/votes/${uid}`]: guess });
+}
+export async function clearGuesses(code: string) {
+  await commit(NS, { [`rooms/${code}/votes`]: null });
 }
 
 export async function clearRoundWord(code: string, artistId: string) {

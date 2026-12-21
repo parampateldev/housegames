@@ -1,6 +1,6 @@
 import { initializeApp } from 'firebase/app';
-import { getAuth } from 'firebase/auth';
-import { getDatabase } from 'firebase/database';
+import { connectAuthEmulator, getAuth } from 'firebase/auth';
+import { connectDatabaseEmulator, getDatabase } from 'firebase/database';
 
 const config = {
   apiKey: import.meta.env.VITE_FIREBASE_API_KEY,
@@ -15,3 +15,10 @@ const app = configured ? initializeApp(config) : null;
 
 export const auth = app ? getAuth(app) : null;
 export const db = app ? getDatabase(app) : null;
+
+// Local play-testing only: `npm run dev:emulator` talks to the Firebase
+// emulators, so test rooms never touch the real database.
+if (import.meta.env.VITE_EMULATOR && auth && db) {
+  connectAuthEmulator(auth, 'http://127.0.0.1:9099', { disableWarnings: true });
+  connectDatabaseEmulator(db, '127.0.0.1', 9000);
+}

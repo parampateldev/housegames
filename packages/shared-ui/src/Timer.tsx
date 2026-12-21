@@ -18,9 +18,9 @@ export function Timer({ endsAt, onDone }: { endsAt: number; onDone?: () => void 
   const seconds = Math.ceil(remainingMs / 1000);
 
   useEffect(() => {
-    if (remainingMs === 0 && onDone) onDone();
+    if (endsAt && remainingMs === 0 && onDone) onDone();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [remainingMs === 0]);
+  }, [endsAt, remainingMs === 0]);
 
   if (!endsAt) return null;
   return <span className="hg-timer">{String(Math.floor(seconds / 60)).padStart(1, '0')}:{String(seconds % 60).padStart(2, '0')}</span>;

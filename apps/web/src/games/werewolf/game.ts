@@ -7,6 +7,10 @@ export type WerewolfSettings = {
   round: number;
   lastDeaths: string[];
   winner: 'town' | 'evil' | null;
+  /** Last vote was a tie, vote again. */
+  tied?: boolean;
+  /** Everyone's role by uid, published only once the game is over. */
+  finalRoles?: Record<string, string>;
 };
 
 /** Werewolf keeps its own small, fixed roster, it doesn't expose Mafia's free-form role editor. */

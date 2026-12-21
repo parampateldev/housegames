@@ -1,13 +1,14 @@
 import type { LocationDef } from './locations';
 
-export type Phase = 'lobby' | 'roles' | 'discussion' | 'vote' | 'results';
-export type Settings = { timerSeconds: number };
+export type Phase = 'lobby' | 'discussion' | 'spyGuess' | 'results';
+export type Result = { winner: 'spies' | 'group'; location: string; spies: string[]; guess?: string; accused?: string };
+export type Settings = { timerSeconds: number; spies?: number; discussionEndsAt?: number; accusedId?: string; tied?: boolean; result?: Result };
 export type Player = { id: string; name: string };
 
 export type DealResult = {
   location: string;
-  spyId: string;
-  roles: Record<string, string>; // uid -> role, excludes the spy
+  spyIds: string[];
+  roles: Record<string, string>; // uid -> role, excludes the spies
 };
 
 export function shuffle<T>(items: T[], rng: () => number = Math.random): T[] {
@@ -19,15 +20,20 @@ export function shuffle<T>(items: T[], rng: () => number = Math.random): T[] {
   return arr;
 }
 
-export function dealRound(playerIds: string[], locations: LocationDef[], rng: () => number = Math.random): DealResult {
+/** One spy can't be found in a crowd before the timer runs out, so big groups default to two. */
+export function defaultSpies(players: number): number {
+  return players >= 12 ? 2 : 1;
+}
+
+export function dealRound(playerIds: string[], locations: LocationDef[], rng: () => number = Math.random, spyCount = 1): DealResult {
   if (playerIds.length < 3) throw new Error('Spyfall needs at least 3 players');
   const location = locations[Math.floor(rng() * locations.length)];
-  const spyId = playerIds[Math.floor(rng() * playerIds.length)];
-  const others = playerIds.filter((id) => id !== spyId);
+  const order = shuffle(playerIds, rng);
+  const spyIds = order.slice(0, Math.max(1, Math.min(spyCount, playerIds.length - 2)));
   const roleDeck = shuffle(location.roles, rng);
   const roles: Record<string, string> = {};
-  others.forEach((uid, i) => { roles[uid] = roleDeck[i % roleDeck.length]; });
-  return { location: location.name, spyId, roles };
+  order.slice(spyIds.length).forEach((uid, i) => { roles[uid] = roleDeck[i % roleDeck.length]; });
+  return { location: location.name, spyIds, roles };
 }
 
 export function tallyVote(votes: Record<string, string>): { accusedId: string | null; tie: boolean } {

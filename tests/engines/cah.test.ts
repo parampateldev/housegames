@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { drawCards, dealHands, nextCzar, anonymizeSubmissions } from '../../apps/web/src/games/cah/game';
+import { drawCards, dealHands, handSize, nextCzar, anonymizeSubmissions } from '../../apps/web/src/games/cah/game';
 import { BLACK_CARDS, WHITE_CARDS } from '../../apps/web/src/games/cah/cards';
 
 const seeded = (seed: number) => () => { seed = (seed * 9301 + 49297) % 233280; return seed / 233280; };
@@ -56,5 +56,18 @@ describe('anonymizeSubmissions', () => {
     expect(cards.sort()).toEqual(['card-a', 'card-b', 'card-c']);
     // order[i] and cards[i] must still correctly correspond to each other
     order.forEach((uid, i) => expect(submissions[uid as keyof typeof submissions]).toBe(cards[i]));
+  });
+});
+
+describe('big tables', () => {
+  it('never deals the same card to two people in the first deal', () => {
+    for (const n of [3, 10, 15, 20]) {
+      const ids = Array.from({ length: n }, (_, i) => `p${i}`);
+      const dealt = Object.values(dealHands(WHITE_CARDS, ids, handSize(n, WHITE_CARDS.length)).hands).flat();
+      expect(new Set(dealt).size).toBe(dealt.length);
+    }
+  });
+  it('passes over a czar who left', () => {
+    expect(nextCzar(['a', 'b', 'c'], 'a', ['a', 'c'])).toBe('c');
   });
 });

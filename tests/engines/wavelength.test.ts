@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { scoreGuess, opponentCallCorrect, nextPsychic } from '../../apps/web/src/games/wavelength/game';
+import { scoreGuess, opponentCallCorrect, nextPsychic, roundPoints } from '../../apps/web/src/games/wavelength/game';
 
 describe('scoreGuess', () => {
   it('awards 4 points for an exact or near-exact guess', () => {
@@ -32,5 +32,12 @@ describe('nextPsychic', () => {
     ];
     expect(nextPsychic(players, 'A', 'a')).toBe('b');
     expect(nextPsychic(players, 'A', 'b')).toBe('a');
+  });
+});
+
+describe('roundPoints', () => {
+  it('gives the bonus for a right call to the OTHER team, not the guessers', () => {
+    expect(roundPoints(70, 64, 'right', 'A')).toEqual({ A: 3, B: 1 });
+    expect(roundPoints(70, 64, 'left', 'B')).toEqual({ A: 0, B: 3 });
   });
 });

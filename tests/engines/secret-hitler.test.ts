@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
-  assignSecretHitlerRoles, buildPolicyDeck, drawCards, tallySHVote, checkSHWinner, nextPresident,
+  assignSecretHitlerRoles, buildPolicyDeck, drawCards, tallySHVote, checkSHWinner, nextPresident, termLimited, powerFor, partyOf,
 } from '../../apps/web/src/games/secret-hitler/game';
 
 const seeded = (seed: number) => () => { seed = (seed * 9301 + 49297) % 233280; return seed / 233280; };
@@ -114,5 +114,32 @@ describe('nextPresident', () => {
     const order = ['a', 'b', 'c'];
     expect(nextPresident(order, 'a')).toBe('b');
     expect(nextPresident(order, 'c')).toBe('a');
+  });
+});
+
+describe('government eligibility', () => {
+  it('passes over presidents who are dead or gone', () => {
+    expect(nextPresident(['a', 'b', 'c', 'd'], 'a', ['a', 'd'])).toBe('d');
+  });
+  it('the last president may be chancellor again once only 5 are alive', () => {
+    expect(termLimited(7, 'p', 'c')).toEqual(['c', 'p']);
+    expect(termLimited(5, 'p', 'c')).toEqual(['c']);
+    expect(termLimited(7)).toEqual([]);
+  });
+});
+
+describe('presidential powers', () => {
+  it('follow the board for each size', () => {
+    const board = (n: number) => [1, 2, 3, 4, 5].map((f) => powerFor(n, f));
+    expect(board(5)).toEqual([null, null, 'peek', 'execute', 'execute']);
+    expect(board(6)).toEqual(board(5));
+    expect(board(7)).toEqual([null, 'investigate', 'specialElection', 'execute', 'execute']);
+    expect(board(8)).toEqual(board(7));
+    expect(board(9)).toEqual(['investigate', 'investigate', 'specialElection', 'execute', 'execute']);
+    expect(board(10)).toEqual(board(9));
+  });
+  it('an investigation shows Hitler as a fascist', () => {
+    expect(partyOf('hitler')).toBe('fascist');
+    expect(partyOf('liberal')).toBe('liberal');
   });
 });

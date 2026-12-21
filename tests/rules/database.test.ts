@@ -250,6 +250,23 @@ describe('users/, each account\'s data is private to that account', () => {
   });
 });
 
+describe('every game', () => {
+  it('has rules, and what the host keeps for the table (bowl, ring, deck) is closed to players', async () => {
+    const { GAMES } = await import('../../apps/web/src/games/registry');
+    for (const game of GAMES.filter((g) => !g.href)) {
+      const ns = game.ns ?? game.slug;
+      await seed(async (db) => {
+        await db.ref(`${ns}/rooms/${ROOM}`).set({ hostId: 'host1', phase: 'live', players: { host1: { id: 'host1', name: 'H' }, p2: { id: 'p2', name: 'P' } } });
+        await db.ref(`${ns}/secrets/${ROOM}/_kept`).set({ top: 'secret' });
+        await db.ref(`${ns}/secrets/${ROOM}/host1`).set({ role: 'x' });
+      });
+      await assertSucceeds(dbAs('host1').ref(`${ns}/secrets/${ROOM}/_kept`).once('value'));
+      await assertFails(dbAs('p2').ref(`${ns}/secrets/${ROOM}/_kept`).once('value'));
+      await assertFails(dbAs('p2').ref(`${ns}/secrets/${ROOM}/host1`).once('value'));
+    }
+  });
+});
+
 describe('cross-namespace smoke test, the generated template is identical everywhere', () => {
   it('the "mafia" namespace enforces the same phase write rule (host or room player) as "empire"', async () => {
     await seed(async (db) => {

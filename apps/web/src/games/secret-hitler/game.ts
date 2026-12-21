@@ -90,7 +90,40 @@ export function checkSHWinner({ liberalPolicies, fascistPolicies, chancellorId, 
   return null;
 }
 
-export function nextPresident(order: string[], currentPresidentId: string): string {
-  const idx = order.indexOf(currentPresidentId);
-  return order[(idx + 1) % order.length];
+/** The next president in seating order, passing over anyone dead or gone. */
+export function nextPresident(order: string[], currentPresidentId: string, eligible: string[] = order): string {
+  const start = order.indexOf(currentPresidentId);
+  for (let i = 1; i <= order.length; i++) {
+    const candidate = order[(start + i) % order.length];
+    if (eligible.includes(candidate)) return candidate;
+  }
+  return currentPresidentId;
 }
+
+/** Who can't be nominated: the last elected chancellor, and the last president too unless only 5 are left alive. */
+export function termLimited(alive: number, lastPresidentId?: string | null, lastChancellorId?: string | null): string[] {
+  return [lastChancellorId, alive > 5 ? lastPresidentId : null].filter((id): id is string => Boolean(id));
+}
+
+export type Power = 'investigate' | 'peek' | 'specialElection' | 'execute';
+
+/**
+ * The president's power for the fascist policy just enacted, from the board
+ * for this many players: 5-6 peek at the 3rd; 7-8 investigate at the 2nd and
+ * call a special election at the 3rd; 9-10 also investigate at the 1st.
+ * Everyone executes at the 4th and 5th.
+ */
+export function powerFor(players: number, fascistPolicies: number): Power | null {
+  if (fascistPolicies === 4 || fascistPolicies === 5) return 'execute';
+  if (players <= 6) return fascistPolicies === 3 ? 'peek' : null;
+  if (fascistPolicies === 3) return 'specialElection';
+  if (fascistPolicies === 2) return 'investigate';
+  if (fascistPolicies === 1 && players >= 9) return 'investigate';
+  return null;
+}
+
+/** An investigation shows party, not role: Hitler shows as a fascist. */
+export const partyOf = (role: Role): Policy => (role === 'liberal' ? 'liberal' : 'fascist');
+
+/** The veto is open once five fascist policies are down. */
+export const VETO_AT = 5;

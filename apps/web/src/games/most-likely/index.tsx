@@ -1,0 +1,95 @@
+import { useState } from 'react';
+import { Button, VoteGrid } from '@ui/index';
+import { RoomGame, type GameSpec, type Table } from '../../lib/RoomGame';
+import { crowned, PROMPTS, tally, type Tally } from './game';
+
+type Player = { id: string; name: string; score?: number };
+type Settings = { q?: number; used?: number[]; result?: Tally[] };
+type T = Table<Settings, Player>;
+
+function nextPrompt({ settings: s, write, players }: Pick<T, 'settings' | 'write' | 'players'>, fresh = false) {
+  const used = s.used && s.used.length < PROMPTS.length ? s.used : [];
+  const pool = PROMPTS.map((_, i) => i).filter((i) => !used.includes(i));
+  const q = pool[Math.floor(Math.random() * pool.length)];
+  return write({ settings: { q, used: [...used, q] }, votes: null, phase: 'vote', ...(fresh && Object.fromEntries(players.map((p) => [`players/${p.id}/score`, 0]))) });
+}
+
+const spec: GameSpec<Settings, Player> = {
+  ns: 'mostLikely',
+  slug: 'most-likely',
+  title: 'Most Likely To',
+  eyebrow: 'Point fingers, politely',
+  lead: 'Everyone votes for the person it fits best. Most votes takes the crown.',
+  minPlayers: 4,
+  settings: {},
+  seat: () => ({ score: 0 }),
+  start: (table) => nextPrompt(table, true),
+  rules: (
+    <>
+      <li><b>Read the prompt.</b> Who in the room is most likely to do it?</li>
+      <li><b>Vote in secret</b> for one person. Voting for yourself is allowed.</li>
+      <li><b>Reveal.</b> Whoever got the most votes takes a crown. Ties all get one.</li>
+      <li><b>Keep going</b> for as long as you like. The host can skip any prompt.</li>
+    </>
+  ),
+  // Keyed, so each question starts with empty inputs from its first frame.
+  Play: ({ table }) => <Play key={table.settings.q} table={table} />,
+};
+
+function Play({ table }: { table: T }) {
+  const { uid, room, settings: s, players, isHost, write, run } = table;
+  const votes = room.votes ?? {};
+  const cast = players.filter((p) => votes[p.id]).length;
+  const [voter, setVoter] = useState(uid);
+  const locals = isHost ? players.filter((p) => p.id.startsWith('local-')) : [];
+
+  async function reveal() {
+    const result = tally(votes, players.map((p) => p.id));
+    await write({
+      'settings/result': result,
+      ...Object.fromEntries(crowned(result).map((id) => [`players/${id}/score`, (room.players[id].score ?? 0) + 1])),
+      phase: 'result',
+    });
+  }
+
+  if (room.phase === 'vote') {
+    return (
+      <>
+        <div className="hg-eyebrow">Most likely to</div>
+        <h2>{PROMPTS[s.q ?? 0]}</h2>
+        {locals.length > 0 && (
+          <select aria-label="Voting for" value={voter} onChange={(e) => setVoter(e.target.value)} style={{ marginBottom: 14 }}>
+            {[room.players[uid], ...locals].map((p) => <option key={p.id} value={p.id}>{p.name}'s vote{votes[p.id] ? ' (in)' : ''}</option>)}
+          </select>
+        )}
+        <VoteGrid players={players} selectedId={votes[voter]} onVote={(id) => run(write({ [`votes/${voter}`]: id }))} />
+        <div className="rg-bar"><span>{cast}/{players.length} voted</span></div>
+        {isHost && <Button wide ghost={cast < players.length} disabled={!cast} onClick={() => run(reveal())}>Reveal</Button>}
+        {isHost && <Button wide ghost onClick={() => run(nextPrompt(table))}>Skip this one</Button>}
+      </>
+    );
+  }
+
+  const result = s.result ?? [];
+  const winners = crowned(result);
+  return (
+    <>
+      <div className="hg-eyebrow">Most likely to {PROMPTS[s.q ?? 0]}</div>
+      <div className="rg-big">{winners.map((id) => room.players[id]?.name ?? '?').join(' and ')}</div>
+      <ul className="rg-list">
+        {result.map((t) => (
+          <li key={t.id}><span style={{ flex: 1 }}>{room.players[t.id]?.name ?? '?'}<div className="rg-meter" style={{ width: `${(t.votes / result[0].votes) * 100}%` }} /></span><b>{t.votes}</b></li>
+        ))}
+      </ul>
+      <details>
+        <summary>Crowns</summary>
+        <ul className="rg-list">{players.filter((p) => p.score).sort((a, b) => b.score! - a.score!).map((p) => <li key={p.id}><span>{p.name}</span><b>{p.score}</b></li>)}</ul>
+      </details>
+      {isHost && <Button wide onClick={() => run(nextPrompt(table))}>Next</Button>}
+    </>
+  );
+}
+
+export default function MostLikely() {
+  return <RoomGame spec={spec} />;
+}

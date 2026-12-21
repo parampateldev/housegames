@@ -9,7 +9,7 @@
 .wg .role-badge { display: inline-block; padding: 6px 16px; border-radius: 999px; background: var(--hg-rust); color: #fff; font-size: 12px; text-transform: uppercase; letter-spacing: .1em; margin-bottom: 16px; }
 .wg .teammates { color: #b9aca0; font-size: 14px; margin-top: 6px; }
 .wg .death-banner { background: #2a1e1a; color: #e5aa74; border-radius: 12px; padding: 16px; margin: 16px 0; text-align: center; font-family: var(--hg-font-display); font-style: italic; font-size: 20px; }
-.wg .investigate-result { margin-top: 16px; padding: 14px; border-radius: 10px; background: var(--hg-card); border: 1px solid var(--hg-border); }
+.wg .investigate-result { color: var(--hg-ink); text-align: center; margin-top: 16px; padding: 14px; border-radius: 10px; background: var(--hg-card); border: 1px solid var(--hg-border); }
 .wg .leave-row { text-align: right; margin-bottom: 10px; }
 .wg .waiting-note { color: var(--hg-muted-2); font-size: 13px; text-align: center; margin-top: 14px; }
 .wg .day-summary { text-align: center; padding: 10px 0 20px; }

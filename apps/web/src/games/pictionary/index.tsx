@@ -1,19 +1,20 @@
 import { useEffect, useState } from 'react';
 import { useNavigate, useParams, Link } from 'react-router-dom';
 import {
-  Button, Card, Field, TextInput, ErrorText, Timer, PlayerList, useToast, RoomHeader, PlayerManager, HelpModal,
+  Button, Card, Field, TextInput, ErrorText, Timer, PlayerList, RoomHeader, PlayerManager, HelpModal,
 } from '@ui/index';
 import { RequireIdentity } from '../../auth/RequireIdentity';
 import { randomRoomCode, isValidRoomCode, makeHost, addLocalPlayer } from '@fb/index';
 import {
   createPictionaryRoom, joinPictionaryRoom, watchPictionaryRoom, advanceSettings,
-  setRoundWord, watchMyWord, clearRoundWord, awardPoint, setPictionaryPhase,
+  setRoundWord, watchMyWord, sendGuess, clearGuesses, clearRoundWord, awardPoint, setPictionaryPhase,
   leavePictionaryRoom, kickPlayer, clearStrokes, type PictionaryRoom,
 } from './firebase';
 import {
   mk, pickWord, nextArtist, checkGuess, type Player, type Settings,
 } from './game';
 import { Canvas } from './Canvas';
+import { useHostStep } from '../../lib/useHostStep';
 import './pictionary.css';
 
 const CODE_LENGTH = 5;
@@ -30,7 +31,6 @@ export default function PictionaryGame() {
 function PictionaryApp({ uid, name }: { uid: string; name: string }) {
   const nav = useNavigate();
   const { code: urlCode } = useParams();
-  const toast = useToast();
   const startCode = urlCode && isValidRoomCode(urlCode.toUpperCase(), CODE_LENGTH) ? urlCode.toUpperCase() : '';
 
   const [screen, setScreen] = useState<'choose' | 'room'>(startCode ? 'room' : 'choose');
@@ -39,8 +39,6 @@ function PictionaryApp({ uid, name }: { uid: string; name: string }) {
   const [error, setError] = useState('');
   const [myWord, setMyWord] = useState<{ word: string; category: string } | null>(null);
   const [guess, setGuess] = useState('');
-  const [now, setNow] = useState(Date.now());
-  const [roundEndsAt, setRoundEndsAt] = useState(0);
 
   const isHost = room?.hostId === uid;
   const fail = (e: unknown) => setError(e instanceof Error ? e.message : String(e));
@@ -49,8 +47,6 @@ function PictionaryApp({ uid, name }: { uid: string; name: string }) {
     if (screen !== 'room' || !code) return;
     return watchPictionaryRoom(code, (r) => { setRoom(r); if (!r) setError('Room not found'); }, setError);
   }, [screen, code]);
-
-  useEffect(() => { const id = setInterval(() => setNow(Date.now()), 250); return () => clearInterval(id); }, []);
 
   const round = room?.settings?.round ?? 0;
   const artistId = room?.settings?.artistId ?? '';
@@ -61,19 +57,18 @@ function PictionaryApp({ uid, name }: { uid: string; name: string }) {
     return watchMyWord(code, uid, setMyWord);
   }, [code, isArtist, room?.phase, uid]);
 
-  // A local (phoneless) artist has no device watching their own word, so
-  // the host, who already has read access to any player's secret, sees it
-  // too and relays it for them.
+  // The host's phone holds the artist's word all round: it checks typed
+  // guesses, and shows the word when the artist has no phone of their own.
   const artistHasNoDevice = artistId.startsWith('local-');
-  const [localArtistWord, setLocalArtistWord] = useState<{ word: string; category: string } | null>(null);
+  const [roundWord, setRoundWordSeen] = useState<{ word: string; category: string } | null>(null);
   useEffect(() => {
-    if (!code || !isHost || !artistHasNoDevice || room?.phase !== 'drawing') { setLocalArtistWord(null); return; }
-    return watchMyWord(code, artistId, setLocalArtistWord);
-  }, [code, isHost, artistHasNoDevice, artistId, room?.phase]);
+    if (!code || !isHost || !artistId || room?.phase !== 'drawing') { setRoundWordSeen(null); return; }
+    return watchMyWord(code, artistId, setRoundWordSeen);
+  }, [code, isHost, artistId, room?.phase]);
 
-  useEffect(() => {
-    if (room?.phase === 'drawing') setRoundEndsAt(Date.now() + (room.settings.roundSeconds || 60) * 1000);
-  }, [room?.phase, round]);
+  const guesses = Object.entries(room?.votes ?? {}).filter(([id]) => id !== artistId && room?.players?.[id]);
+  const solvedBy = room?.phase === 'drawing' && roundWord ? guesses.find(([, g]) => checkGuess(g, roundWord.word))?.[0] : undefined;
+  useHostStep(isHost && solvedBy ? () => finishRound(solvedBy) : null);
 
   async function host() {
     setError('');
@@ -122,47 +117,31 @@ function PictionaryApp({ uid, name }: { uid: string; name: string }) {
     try {
       const players = Object.keys(room.players);
       const artist = firstArtistId ?? nextArtist(players, room.settings.artistId || players[0]);
-      const { word, category } = pickWord([]);
-      const nextSettings: Settings = { ...room.settings, round: (room.settings.round ?? 0) + 1, artistId: artist };
+      const used = room.settings.usedWords ?? [];
+      const { word, category } = pickWord(used);
+      const nextSettings: Settings = { ...room.settings, round: (room.settings.round ?? 0) + 1, artistId: artist, usedWords: [...used, word], endsAt: Date.now() + (room.settings.roundSeconds || 60) * 1000 };
+      await clearGuesses(code);
       await advanceSettings(code, uid, nextSettings);
       await setRoundWord(code, artist, { word, category });
       await setPictionaryPhase(code, uid, 'drawing');
     } catch (e) { fail(e); }
   }
 
-  async function markCorrect(guesserId: string) {
-    if (!room || !isHost) return;
-    setError('');
+  /** Ends the round, with a point for whoever got it, if anyone did. */
+  async function finishRound(winnerId?: string) {
+    if (!room || !isHost || room.phase !== 'drawing') return;
     try {
-      const current = room.players[guesserId]?.score ?? 0;
-      await awardPoint(code, guesserId, current + 1);
-      await advanceSettings(code, uid, { ...room.settings, lastWord: myWordFallback() });
+      if (winnerId) await awardPoint(code, winnerId, (room.players[winnerId]?.score ?? 0) + 1);
+      await advanceSettings(code, uid, { ...room.settings, lastWord: roundWord?.word ?? '' });
       await setPictionaryPhase(code, uid, 'roundEnd');
-      if (artistId) await clearRoundWord(code, artistId);
-    } catch (e) { fail(e); }
-  }
-
-  function myWordFallback() {
-    return myWord?.word ?? room?.settings?.lastWord ?? '';
-  }
-
-  async function endRoundNoWinner() {
-    if (!isHost) return;
-    try {
-      await advanceSettings(code, uid, { ...room!.settings, lastWord: myWordFallback() });
-      await setPictionaryPhase(code, uid, 'roundEnd');
-      if (artistId) await clearRoundWord(code, artistId);
+      await clearRoundWord(code, artistId);
     } catch (e) { fail(e); }
   }
 
   function submitGuess() {
-    if (!myWord && guess.trim() && room?.phase === 'drawing') {
-      // Non-artist guessing: we don't know the word client-side (by design),
-      // so just surface it to the host/artist to confirm out loud, this is
-      // a casual party game, not an anti-cheat guessing engine.
-      toast(`Guessed: "${guess.trim()}"`);
-      setGuess('');
-    }
+    if (!guess.trim()) return;
+    sendGuess(code, uid, guess.trim()).catch(fail);
+    setGuess('');
   }
 
   const share = code ? `${location.origin}/housegames/pictionary/${code}` : '';
@@ -174,11 +153,11 @@ function PictionaryApp({ uid, name }: { uid: string; name: string }) {
           <Link to="/" style={{ fontWeight: 700, textDecoration: 'none', color: 'inherit', textTransform: 'uppercase', letterSpacing: '.14em', fontSize: 12 }}>Pictionary</Link>
           <HelpModal title="Pictionary">
             <ol>
-              <li><b>Split into teams.</b> One player per team is the Artist for the round and gets a secret word only they can see.</li>
-              <li><b>Draw it.</b> The Artist draws the word on the shared board, no letters, numbers, or gestures, while their team calls out guesses.</li>
-              <li><b>Score it.</b> A correct guess before time runs out scores a point and ends the round.</li>
+              <li><b>One player is the Artist</b> for the round and gets a secret word only they can see.</li>
+              <li><b>Draw it.</b> The Artist draws the word on the shared board, no letters, numbers, or gestures, while everyone else guesses.</li>
+              <li><b>Score it.</b> The first correct guess scores a point and ends the round. Type your guess, or shout it and let the host mark it.</li>
               <li><b>Pass the Artist role</b> to someone new each round.</li>
-              <li><b>Win it.</b> Whichever team reaches the target score first, or has the most points when you stop, wins.</li>
+              <li><b>Win it.</b> Whoever has the most points when you stop wins.</li>
             </ol>
           </HelpModal>
         </header>
@@ -230,7 +209,7 @@ function PictionaryApp({ uid, name }: { uid: string; name: string }) {
             onRemove={kick}
             onAddLocal={addPhonelessPlayer}
           />
-          {isHost && <Button onClick={() => startRound(uid)} style={{ marginTop: 18 }}>Start drawing</Button>}
+          {isHost && <Button disabled={players.length < 2} onClick={() => startRound(uid)} style={{ marginTop: 18 }}>Start drawing</Button>}
           <ErrorText>{error}</ErrorText>
         </div>
       </main>
@@ -243,13 +222,13 @@ function PictionaryApp({ uid, name }: { uid: string; name: string }) {
         <div className="pg-stage">
           <div className="pg-topbar">
             <span className="hg-eyebrow">Room {code} · Round {round}</span>
-            <Timer endsAt={roundEndsAt} onDone={() => { if (isHost) endRoundNoWinner(); }} />
+            <Timer endsAt={room.settings.endsAt ?? 0} onDone={() => finishRound()} />
             <Button ghost small onClick={leave}>Leave</Button>
           </div>
           {isArtist && myWord && <div className="pg-word-banner">Draw: {myWord.word}</div>}
-          {!isArtist && isHost && artistHasNoDevice && localArtistWord && (
+          {!isArtist && isHost && artistHasNoDevice && roundWord && (
             <div className="pg-word-banner">
-              {players.find((p) => p.id === artistId)?.name}'s word (they have no device): {localArtistWord.word}
+              {players.find((p) => p.id === artistId)?.name}'s word (they have no device): {roundWord.word}
             </div>
           )}
           {!isArtist && !(isHost && artistHasNoDevice) && (
@@ -258,16 +237,19 @@ function PictionaryApp({ uid, name }: { uid: string; name: string }) {
           <Canvas code={code} round={round} canDraw={isArtist || (isHost && artistHasNoDevice)} />
           {!isArtist && (
             <div className="pg-guess-row">
-              <input value={guess} onChange={(e) => setGuess(e.target.value)} placeholder="Shout it out, then type it here" onKeyDown={(e) => e.key === 'Enter' && submitGuess()} />
+              <input value={guess} onChange={(e) => setGuess(e.target.value)} placeholder="Your guess" onKeyDown={(e) => e.key === 'Enter' && submitGuess()} />
               <Button onClick={submitGuess}>Guess</Button>
             </div>
+          )}
+          {guesses.length > 0 && (
+            <ul className="pg-scores">{guesses.map(([id, g]) => <li key={id}><span>{room.players[id].name}</span><i>{g}</i></li>)}</ul>
           )}
           {isHost && (
             <details style={{ marginTop: 14 }}>
               <summary>Host: mark who guessed correctly</summary>
               <ul className="pg-scores">
                 {players.filter((p) => p.id !== artistId).map((p) => (
-                  <li key={p.id}><span>{p.name}</span><button className="hg-btn hg-small" onClick={() => markCorrect(p.id)}>Correct!</button></li>
+                  <li key={p.id}><span>{p.name}</span><button className="hg-btn hg-small" onClick={() => finishRound(p.id)}>Correct!</button></li>
                 ))}
               </ul>
             </details>

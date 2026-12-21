@@ -1,15 +1,16 @@
 import { useEffect, useState } from 'react';
 import { useNavigate, useParams, Link } from 'react-router-dom';
-import { Button, Card, Field, TextInput, ErrorText, PlayerList, Timer, RoomHeader, PlayerManager, HelpModal, useToast } from '@ui/index';
+import { Button, Card, Field, TextInput, ErrorText, TeamRoster, Timer, RoomHeader, PlayerManager, HelpModal } from '@ui/index';
 import { RequireIdentity } from '../../auth/RequireIdentity';
-import { randomRoomCode, isValidRoomCode, saveSettings, makeHost, addLocalPlayer } from '@fb/index';
+import { randomRoomCode, isValidRoomCode, saveSettings, makeHost, addLocalPlayer, smallerTeam } from '@fb/index';
 import {
   createCharadesRoom, joinCharadesRoom, watchCharadesRoom, watchMyWord,
   startActing, markCorrect, endRound, backToLobby, setTeam,
   leaveCharadesRoom, kickCharadesPlayer, type CharadesRoom,
 } from './firebase';
-import { nextActor, type Player } from './game';
+import { nextActor, teamScores, type Player } from './game';
 import { CATEGORIES, pickWord } from './words';
+import { bothTeamsHave } from '../../lib/teams';
 import './charades.css';
 
 const CODE_LENGTH = 5;
@@ -20,7 +21,6 @@ export default function CharadesGame() {
 
 function App({ uid, name }: { uid: string; name: string }) {
   const nav = useNavigate();
-  const toast = useToast();
   const { code: urlCode } = useParams();
   const startCode = urlCode && isValidRoomCode(urlCode.toUpperCase(), CODE_LENGTH) ? urlCode.toUpperCase() : '';
 
@@ -62,7 +62,7 @@ function App({ uid, name }: { uid: string; name: string }) {
     const c = raw.toUpperCase();
     if (!isValidRoomCode(c, CODE_LENGTH)) return setError('That room code doesn\'t look right');
     setError('');
-    try { await joinCharadesRoom(c, { id: uid, name, team: 'B' }); setCode(c); nav(`/charades/${c}`); setScreen('room'); } catch (e) { fail(e); }
+    try { await joinCharadesRoom(c, { id: uid, name }); setCode(c); nav(`/charades/${c}`); setScreen('room'); } catch (e) { fail(e); }
   }
 
   async function begin() {
@@ -70,9 +70,10 @@ function App({ uid, name }: { uid: string; name: string }) {
     setError('');
     try {
       const nextTeam = room.settings.team === 'A' ? 'B' : 'A';
-      const actorId = nextActor(Object.values(room.players || {}), nextTeam, room.settings.actorId);
-      const w = pickWord(room.settings.category, room.settings.usedWords);
-      await startActing(code, uid, { ...room.settings, usedWords: [...room.settings.usedWords, w].slice(-40) }, actorId || uid, w);
+      const actorId = nextActor(Object.values(room.players || {}), nextTeam, room.settings.last?.[nextTeam]);
+      const used = room.settings.usedWords ?? [];
+      const w = pickWord(room.settings.category, used);
+      await startActing(code, uid, { ...room.settings, team: nextTeam, usedWords: [...used, w].slice(-40) }, actorId, w);
     } catch (e) { fail(e); }
   }
 
@@ -102,7 +103,7 @@ function App({ uid, name }: { uid: string; name: string }) {
   }
 
   async function addPhonelessPlayer(playerName: string) {
-    try { await addLocalPlayer('charades', code, uid, playerName, (id, n) => ({ id, name: n, team: 'B' as const, score: 0 })); } catch (e) { fail(e); }
+    try { await addLocalPlayer('charades', code, uid, playerName, (id, n) => ({ id, name: n, team: smallerTeam(room?.players), score: 0 })); } catch (e) { fail(e); }
   }
 
   const share = code ? `${location.origin}/housegames/charades/${code}` : '';
@@ -115,7 +116,7 @@ function App({ uid, name }: { uid: string; name: string }) {
           <li><b>Act it out.</b> Silently, no props, no talking, no mouthing words, while their team shouts guesses.</li>
           <li><b>Score it.</b> A correct guess before time runs out scores a point and ends the round.</li>
           <li><b>Pass the Actor role</b> to someone new each round.</li>
-          <li><b>Win it.</b> Whichever team reaches the target score first, or has the most points when you stop, wins.</li>
+          <li><b>Win it.</b> The team with the most points when you stop wins.</li>
         </ol>
       </HelpModal>
     </header>
@@ -172,9 +173,8 @@ function App({ uid, name }: { uid: string; name: string }) {
       <main>{Header}
         <Card>
           <RoomHeader gameLabel="Charades" code={code} shareUrl={share} />
-          <PlayerList players={players.map((p) => ({ ...p, name: `${p.name} (${p.team ?? '-'}) · ${p.score ?? 0}pt` }))} hostId={room.hostId} />
+          <TeamRoster players={players} hostId={room.hostId} uid={uid} isHost={isHost} scores={teamScores(players)} onTeam={(id, team) => setTeam(code, id, team).catch(fail)} />
           <PlayerManager players={players} hostId={room.hostId} isHost={isHost} onMakeHost={handOffHost} onRemove={kick} onAddLocal={addPhonelessPlayer} />
-          <div className="actions"><Button onClick={() => setTeam(code, uid, 'A')}>Join Team A</Button><Button onClick={() => setTeam(code, uid, 'B')}>Join Team B</Button></div>
           {isHost && (
             <Field label="Category">
               <select value={s?.category} onChange={(e) => saveSettings('charades', code, room.hostId, { ...s!, category: e.target.value })} className="hg-input">
@@ -182,7 +182,7 @@ function App({ uid, name }: { uid: string; name: string }) {
               </select>
             </Field>
           )}
-          {isHost && <Button wide onClick={begin} style={{ marginTop: 16 }}>Start round</Button>}
+          {isHost && <Button wide disabled={!bothTeamsHave(players, 2)} onClick={begin} style={{ marginTop: 16 }}>Start round</Button>}
           <Button ghost wide onClick={leave} style={{ marginTop: 10 }}>Leave room</Button>
           <ErrorText>{error}</ErrorText>
         </Card>
@@ -204,7 +204,6 @@ function App({ uid, name }: { uid: string; name: string }) {
             <p className="hg-lead">{room.players?.[s?.actorId ?? '']?.name} is acting it out!</p>
           )}
           {s?.roundEndsAt && <Timer endsAt={s.roundEndsAt} onDone={onTimerDone} />}
-          <p className="hg-note">Correct: {s?.correctCount ?? 0}</p>
           {isHost && <div className="actions" style={{ justifyContent: 'center' }}><Button onClick={correct}>✓ Correct</Button><Button ghost onClick={() => onTimerDone()}>End round</Button></div>}
           <ErrorText>{error}</ErrorText>
         </section>
@@ -217,7 +216,8 @@ function App({ uid, name }: { uid: string; name: string }) {
     <main>{Header}
       <section className="center">
         <div className="hg-eyebrow">Round over</div>
-        <h2 style={{ fontFamily: 'var(--hg-font-display)', fontStyle: 'italic' }}>{s?.correctCount ?? 0} correct</h2>
+        <h2 style={{ fontFamily: 'var(--hg-font-display)', fontStyle: 'italic' }}>{s?.correctCount ? `Point for Team ${s.team}` : 'No point'}</h2>
+        <p className="hg-note">Team A {teamScores(players).A} · Team B {teamScores(players).B}</p>
         {isHost && <Button onClick={() => backToLobby(code, room.hostId)} style={{ marginTop: 16 }}>Back to lobby</Button>}
         <Button ghost onClick={leave} style={{ marginTop: 10 }}>Leave room</Button>
       </section>

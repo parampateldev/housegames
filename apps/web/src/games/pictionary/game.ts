@@ -12,6 +12,8 @@ export type Settings = {
   round: number;
   artistId: string;
   lastWord?: string;
+  endsAt?: number;
+  usedWords?: string[];
 };
 export type StrokePoint = [number, number];
 export type Stroke = { seq: number; points: StrokePoint[]; color: string; width: number };

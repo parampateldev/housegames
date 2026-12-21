@@ -1,5 +1,5 @@
 import {
-  createRoom, joinRoom, watchRoom, setPhase, saveSettings, updatePlayer, removePlayer, leaveRoom,
+  createRoom, joinRoom, commit, watchRoom, setPhase, saveSettings, updatePlayer, removePlayer, leaveRoom,
   setSecretsForMany, clearSecretsForMany, watchMySecret,
   type BaseRoom,
 } from '@fb/index';
@@ -12,15 +12,15 @@ export type RoundSettings = {
   guesserId: string;
   timerSeconds: number;
   roundEndsAt?: number;
-  usedWords: string[];
+  usedWords?: string[];
   correctCount: number;
 };
-export type HeadsUpRoom = BaseRoom<RoundSettings, Player>;
+export type HeadsUpRoom = BaseRoom<RoundSettings, Player> & { votes?: Record<string, string> };
 export type WordSecret = { word: string };
 
 export async function createHeadsUpRoom(code: string, hostId: string, hostPlayer: Player) {
   await createRoom<RoundSettings, Player>(NS, code, hostId, { ...hostPlayer, score: 0 }, {
-    category: 'Animals', guesserId: hostId, timerSeconds: 60, usedWords: [], correctCount: 0,
+    category: 'Animals', guesserId: hostId, timerSeconds: 60, correctCount: 0,
   });
 }
 export async function joinHeadsUpRoom(code: string, player: Player) {
@@ -45,6 +45,14 @@ export async function startGuessing(code: string, hostId: string, settings: Roun
 export async function nextWordSameRound(code: string, hostId: string, settings: RoundSettings, audienceUids: string[], word: string, correctCount: number) {
   await setSecretsForMany<WordSecret>(NS, code, audienceUids, { word });
   await saveSettings<RoundSettings>(NS, code, hostId, { ...settings, correctCount });
+}
+
+/** The guesser isn't allowed to write other people's words, so a tap is a request the host's phone carries out. */
+export async function requestTap(code: string, uid: string, usedCount: number, correct: boolean) {
+  await commit(NS, { [`rooms/${code}/votes/${uid}`]: `${usedCount}:${correct ? 'correct' : 'pass'}` });
+}
+export async function clearTap(code: string, uid: string) {
+  await commit(NS, { [`rooms/${code}/votes/${uid}`]: null });
 }
 
 export async function endRound(code: string, hostId: string, settings: RoundSettings, guesserUid: string, guesserScore: number) {

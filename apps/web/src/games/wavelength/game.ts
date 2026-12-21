@@ -17,8 +17,11 @@ export function opponentCallCorrect(target: number, guess: number, call: 'left' 
   return call === actual;
 }
 
-export function nextPsychic(players: Player[], team: 'A' | 'B', currentPsychicId: string): string {
-  const teamMembers = players.filter((p) => p.team === team);
-  const idx = teamMembers.findIndex((p) => p.id === currentPsychicId);
-  return teamMembers[(idx + 1) % teamMembers.length]?.id ?? teamMembers[0]?.id ?? '';
+export { nextOnTeam as nextPsychic } from '../../lib/teams';
+
+/** Points this round for each side: proximity for the guessing team, one for the other team if they called the right direction. */
+export function roundPoints(target: number, guess: number, call: 'left' | 'right' | undefined, team: 'A' | 'B'): { A: number; B: number } {
+  const points = scoreGuess(target, guess);
+  const bonus = call && opponentCallCorrect(target, guess, call) ? 1 : 0;
+  return team === 'A' ? { A: points, B: bonus } : { A: bonus, B: points };
 }
