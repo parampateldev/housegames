@@ -1,14 +1,42 @@
-from table import table, click
+import re
+from table import table, click, BASE
 with table('most-likely', 16) as t:
     t.seat()
     t.host.get_by_text('Players (16)').wait_for()
+
+    # A read-only board in another tab of the host's browser.
+    board = t.host.context.new_page()
+    board.on('pageerror', lambda e: t.errors.append(f'board: {e}'))
+    board.goto(f'{BASE}/most-likely/{t.code}?board=1')
+    board.locator('.rg-board-code', has_text=t.code).wait_for()
+    board.get_by_text('16 in the room').wait_for()
+
     click(t.host, 'Start game')
+    t.everyone_sees('0/16 voted')
+    board.get_by_text('0/16 voted').wait_for()
+
+    # Room code and QR during play.
+    t.pages[3].get_by_text(t.code).first.wait_for()
+    click(t.pages[3], 'QR code')
+    t.pages[3].get_by_alt_text('Room QR code').wait_for()
+
+    # The host renames a player mid-game, and everyone sees it.
+    click(t.host, 'Room settings')
+    t.host.locator('.hg-manage-list li', has_text='P2').get_by_role('button', name='Rename').click()
+    t.host.get_by_label('New name for P2').fill('Zed')
+    click(t.host, 'Save')
+    t.pages[7].get_by_role('button', name='Zed', exact=True).wait_for()
+    board.get_by_text('Zed', exact=True).wait_for()
+
     for _ in range(2):
         t.everyone_sees('0/16 voted')
         for i, p in enumerate(t.pages):
-            click(p, 'P5' if i < 9 else 'P2', exact=True)
-        t.host.get_by_text('16/16 voted').wait_for()
-        click(t.host, 'Reveal', exact=True)
+            click(p, 'P5' if i < 9 else 'Zed', exact=True)
+        # No Reveal click: it reveals by itself once all 16 are in.
         for p in t.pages:
             p.locator('.rg-big', has_text='P5').wait_for()
+        board.locator('.rg-big', has_text='P5').wait_for()
         click(t.host, 'Next', exact=True)
+
+    # Two questions, one crown each for P5, counted once.
+    board.locator('.rg-list li', has_text='P5').get_by_text('2', exact=True).wait_for()

@@ -1,7 +1,7 @@
 import { useEffect, useState, type ComponentType, type ReactNode } from 'react';
-import { Link, useNavigate, useParams } from 'react-router-dom';
+import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
 import {
-  Button, Card, ErrorText, Field, HelpModal, PlayerList, PlayerManager, RoomHeader, TeamRoster, TextInput,
+  Button, Card, ErrorText, Field, HelpModal, PlayerList, PlayerManager, QR, RoomHeader, TeamRoster, TextInput,
 } from '@ui/index';
 import {
   addLocalPlayer, commit, createRoom, isValidRoomCode, joinRoom, leaveRoom, makeHost, randomRoomCode, removePlayer,
@@ -47,7 +47,12 @@ export type GameSpec<S, P extends Seat> = {
   start: (table: Table<S, P>) => Promise<unknown>;
   Options?: ComponentType<{ table: Table<S, P> }>;
   Play: ComponentType<{ table: Table<S, P> }>;
+  /** Optional big-screen view for screen sharing. Read only: it never writes. */
+  Board?: ComponentType<{ board: Board<S, P> }>;
 };
+
+/** What a board may see: only what is public in the room. */
+export type Board<S, P extends Seat> = { code: string; room: Room<S, P>; settings: S; players: P[] };
 
 /** A player's secret, live. Pass null to watch nothing. */
 export function useSecret<T>(ns: string, code: string, uid: string | null): T | null {
@@ -68,6 +73,8 @@ function Screens<S, P extends Seat>({ spec, uid, name }: { spec: GameSpec<S, P>;
   const { ns, slug, title, Options, Play } = spec;
   const nav = useNavigate();
   const { code: urlCode } = useParams();
+  const onBoard = new URLSearchParams(useLocation().search).has('board');
+  const [showQR, setShowQR] = useState(false);
   const code = urlCode && isValidRoomCode(urlCode.toUpperCase()) ? urlCode.toUpperCase() : '';
   const [room, setRoom] = useState<Room<S, P> | null | undefined>(undefined);
   const [draft, setDraft] = useState('');
@@ -110,8 +117,9 @@ function Screens<S, P extends Seat>({ spec, uid, name }: { spec: GameSpec<S, P>;
       <Link to="/">{title}</Link>
       <div>
         <HelpModal title={title}><ol>{spec.rules}</ol></HelpModal>
-        {seated && isHost && room?.phase !== 'lobby' && <Button small ghost onClick={() => run(resetToLobby(ns, code, [], {}))}>End game</Button>}
-        {seated && <Button small ghost onClick={leave}>Leave</Button>}
+        {seated && isHost && spec.Board && !onBoard && <Button small ghost onClick={() => window.open(`${location.pathname}?board=1`, '_blank')}>Board</Button>}
+        {seated && isHost && room?.phase !== 'lobby' && !onBoard && <Button small ghost onClick={() => run(resetToLobby(ns, code, [], {}))}>End game</Button>}
+        {seated && !onBoard && <Button small ghost onClick={leave}>Leave</Button>}
       </div>
     </header>
   );
@@ -150,6 +158,24 @@ function Screens<S, P extends Seat>({ spec, uid, name }: { spec: GameSpec<S, P>;
     );
   }
 
+  const shareUrl = `${location.origin}/housegames/${slug}/${code}`;
+    if (onBoard && spec.Board) {
+    const { Board: View } = spec;
+    return (
+      <main className="rg-board">
+        <aside className="rg-board-join">
+          <div className="hg-eyebrow">{title}</div>
+          <div className="rg-board-code">{code}</div>
+          <QR url={shareUrl} size={200} />
+          <small>{shareUrl.replace(/^https?:\/\//, '')}</small>
+        </aside>
+        <section className="rg-board-main">
+          <View board={{ code, room, settings: room.settings ?? spec.settings, players }} />
+        </section>
+      </main>
+    );
+  }
+
   if (!seated) {
     return (
       <main>{Header}
@@ -177,6 +203,7 @@ function Screens<S, P extends Seat>({ spec, uid, name }: { spec: GameSpec<S, P>;
       onMakeHost={(id) => run(makeHost(ns, code, uid, id))}
       onRemove={(id) => run(removePlayer(ns, code, uid, id))}
       onAddLocal={(seatName) => run(addLocalPlayer<P>(ns, code, uid, seatName, (id, n) => newSeat(id, n, room)))}
+      onRename={(id, n) => run(table.write({ [`players/${id}/name`]: n }))}
     />
   );
 
@@ -184,6 +211,11 @@ function Screens<S, P extends Seat>({ spec, uid, name }: { spec: GameSpec<S, P>;
     return (
       <main>{Header}
         <section className="rg-play">
+          <div className="rg-code">
+            <span>Room <b>{code}</b></span>
+            <button type="button" className="hg-mini-btn" onClick={() => setShowQR((v) => !v)}>{showQR ? 'Hide QR' : 'QR code'}</button>
+          </div>
+          {showQR && <div className="rg-qr"><QR url={shareUrl} size={220} /></div>}
           <Play table={table} />
           <ErrorText>{error}</ErrorText>
           {Manager}
@@ -196,7 +228,7 @@ function Screens<S, P extends Seat>({ spec, uid, name }: { spec: GameSpec<S, P>;
   return (
     <main>{Header}
       <Card>
-        <RoomHeader gameLabel={title} code={code} shareUrl={`${location.origin}/housegames/${slug}/${code}`} />
+        <RoomHeader gameLabel={title} code={code} shareUrl={shareUrl} />
         {spec.teams
           ? <TeamRoster players={players} hostId={room.hostId} uid={uid} isHost={isHost} onTeam={(id, team) => run(table.write({ [`players/${id}/team`]: team }))} />
           : <><h3>Players ({players.length})</h3><PlayerList players={players} hostId={room.hostId} /></>}

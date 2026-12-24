@@ -10,7 +10,7 @@ export type ManagedPlayer = { id: string; name: string };
  * seat, common for a family member without a phone in the room).
  */
 export function PlayerManager({
-  players, hostId, isHost, onMakeHost, onRemove, onAddLocal,
+  players, hostId, isHost, onMakeHost, onRemove, onAddLocal, onRename,
 }: {
   players: ManagedPlayer[];
   hostId: string;
@@ -18,9 +18,17 @@ export function PlayerManager({
   onMakeHost: (uid: string) => void;
   onRemove: (uid: string) => void;
   onAddLocal: (name: string) => void;
+  /** Optional: lets the host fix anyone's name, their own included. */
+  onRename?: (uid: string, name: string) => void;
 }) {
   const [open, setOpen] = useState(false);
   const [localName, setLocalName] = useState('');
+  const [renaming, setRenaming] = useState<{ id: string; name: string } | null>(null);
+  const saveRename = () => {
+    const name = renaming?.name.trim();
+    if (renaming && name && onRename) onRename(renaming.id, name);
+    setRenaming(null);
+  };
 
   if (!isHost) return null;
 
@@ -34,13 +42,22 @@ export function PlayerManager({
           <ul className="hg-manage-list">
             {players.map((p) => (
               <li key={p.id}>
-                <span>{p.name}{p.id === hostId ? ' (host)' : ''}</span>
-                {p.id !== hostId && (
-                  <span className="hg-manage-actions">
-                    <button type="button" className="hg-mini-btn" onClick={() => onMakeHost(p.id)}>Make host</button>
-                    <button type="button" className="hg-mini-btn hg-mini-danger" onClick={() => onRemove(p.id)}>Remove</button>
-                  </span>
-                )}
+                {renaming?.id === p.id ? (
+                  <form className="hg-rename" onSubmit={(e) => { e.preventDefault(); saveRename(); }}>
+                    <TextInput aria-label={`New name for ${p.name}`} value={renaming.name} onChange={(e) => setRenaming({ id: p.id, name: e.target.value })} maxLength={20} autoFocus />
+                    <button type="submit" className="hg-mini-btn">Save</button>
+                    <button type="button" className="hg-mini-btn" onClick={() => setRenaming(null)}>Cancel</button>
+                  </form>
+                ) : <span>{p.name}{p.id === hostId ? ' (host)' : ''}</span>}
+                <span className="hg-manage-actions">
+                  {onRename && renaming?.id !== p.id && <button type="button" className="hg-mini-btn" onClick={() => setRenaming({ id: p.id, name: p.name })}>Rename</button>}
+                  {p.id !== hostId && (
+                    <>
+                      <button type="button" className="hg-mini-btn" onClick={() => onMakeHost(p.id)}>Make host</button>
+                      <button type="button" className="hg-mini-btn hg-mini-danger" onClick={() => onRemove(p.id)}>Remove</button>
+                    </>
+                  )}
+                </span>
               </li>
             ))}
           </ul>

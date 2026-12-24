@@ -25,3 +25,22 @@
 .rg-bingo button.on { background: var(--hg-rust); border-color: var(--hg-rust); color: #fff; }
 .rg-bingo button.picking { box-shadow: 0 0 0 3px var(--hg-highlight); }
 .rg-bingo button b { display: block; margin-top: 3px; }
+
+.rg-code { display: flex; justify-content: space-between; align-items: center; gap: 12px; font-size: 14px; color: var(--hg-muted); }
+.rg-code b { color: var(--hg-ink); letter-spacing: .12em; font-size: 16px; }
+.rg-qr { display: flex; justify-content: center; margin: 12px 0; }
+
+/* Board: a read-only view sized for a shared screen or TV. */
+.rg-board { min-height: 100vh; display: grid; grid-template-columns: minmax(240px, 300px) 1fr; gap: clamp(20px, 4vw, 56px); padding: clamp(20px, 4vw, 48px); box-sizing: border-box; }
+.rg-board-join { display: flex; flex-direction: column; align-items: center; gap: 14px; text-align: center; }
+.rg-board-code { font-size: clamp(40px, 6vw, 72px); font-weight: 800; letter-spacing: .14em; line-height: 1; }
+.rg-board-join small { color: var(--hg-muted); overflow-wrap: anywhere; }
+.rg-board-main { min-width: 0; }
+.rg-board-main h1 { font-size: clamp(34px, 5vw, 64px); line-height: 1.1; margin: 8px 0 24px; text-wrap: balance; }
+.rg-board-main .rg-big { font-size: clamp(40px, 6vw, 80px); padding: 40px 24px; }
+.rg-board-main .rg-list > li { font-size: clamp(16px, 1.8vw, 22px); padding: 14px 18px; }
+.rg-chips { display: flex; flex-wrap: wrap; gap: 8px; list-style: none; padding: 0; margin: 18px 0; }
+.rg-chips li { padding: 8px 14px; border-radius: 999px; border: 1px solid var(--hg-border-strong); font-size: clamp(14px, 1.6vw, 20px); color: var(--hg-muted); }
+.rg-chips li.on { background: var(--hg-ink); border-color: var(--hg-ink); color: #fff; }
+@media (max-width: 760px) { .rg-board { grid-template-columns: 1fr; } }
+.rg-board-q { font-size: clamp(24px, 3vw, 40px); margin: 6px 0 18px; text-wrap: balance; }

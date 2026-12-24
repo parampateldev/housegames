@@ -1,6 +1,6 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Button, VoteGrid } from '@ui/index';
-import { RoomGame, type GameSpec, type Table } from '../../lib/RoomGame';
+import { RoomGame, type Board as BoardData, type GameSpec, type Table } from '../../lib/RoomGame';
 import { crowned, PROMPTS, tally, type Tally } from './game';
 
 type Player = { id: string; name: string; score?: number };
@@ -36,19 +36,87 @@ const spec: GameSpec<Settings, Player> = {
   ),
   // Keyed, so each question starts with empty inputs from its first frame.
   Play: ({ table }) => <Play key={table.settings.q} table={table} />,
+  Board: ({ board }) => <Board board={board} />,
 };
+
+const promptOf = (s: Settings) => s.text ?? PROMPTS[s.q ?? 0] ?? '';
+
+/** Crown counts, most first, for anyone who has one. */
+const standings = (players: Player[]) => players.filter((p) => p.score).sort((a, b) => b.score! - a.score!);
+
+function Board({ board }: { board: BoardData<Settings, Player> }) {
+  const { room, settings: s, players } = board;
+  const votes = room.votes ?? {};
+  if (room.phase === 'lobby') {
+    return (
+      <>
+        <div className="hg-eyebrow">Most Likely To</div>
+        <h1>{players.length} in the room</h1>
+        <ul className="rg-chips">{players.map((p) => <li key={p.id} className="on">{p.name}</li>)}</ul>
+      </>
+    );
+  }
+  if (room.phase === 'vote') {
+    const cast = players.filter((p) => votes[p.id]).length;
+    return (
+      <>
+        <div className="hg-eyebrow">Most likely to</div>
+        <h1>{promptOf(s)}</h1>
+        <div className="rg-bar"><span>{cast}/{players.length} voted</span></div>
+        <ul className="rg-chips">{players.map((p) => <li key={p.id} className={votes[p.id] ? 'on' : ''}>{p.name}</li>)}</ul>
+        <Crowns players={players} />
+      </>
+    );
+  }
+  const result = s.result ?? [];
+  return (
+    <>
+      <div className="hg-eyebrow">Most likely to</div>
+      <h2 className="rg-board-q">{promptOf(s)}</h2>
+      <div className="rg-big">{crowned(result).map((id) => room.players[id]?.name ?? '?').join(' and ') || 'No votes'}</div>
+      <ul className="rg-list">
+        {result.map((t) => (
+          <li key={t.id}><span style={{ flex: 1 }}>{room.players[t.id]?.name ?? '?'}<div className="rg-meter" style={{ width: `${(t.votes / result[0].votes) * 100}%` }} /></span><b>{t.votes}</b></li>
+        ))}
+      </ul>
+      <Crowns players={players} />
+    </>
+  );
+}
+
+function Crowns({ players }: { players: Player[] }) {
+  const top = standings(players);
+  if (!top.length) return null;
+  return (
+    <>
+      <h3 style={{ marginTop: 28 }}>Crowns</h3>
+      <ul className="rg-list">{top.map((p) => <li key={p.id}><span>{p.name}</span><b>{p.score}</b></li>)}</ul>
+    </>
+  );
+}
 
 function Play({ table }: { table: T }) {
   const { uid, room, settings: s, players, isHost, write, run } = table;
   const votes = room.votes ?? {};
   // The text travels with the room, so a player on an older or newer copy of
   // the list still sees the question the host picked.
-  const prompt = s.text ?? PROMPTS[s.q ?? 0] ?? '';
+  const prompt = promptOf(s);
   const cast = players.filter((p) => votes[p.id]).length;
   const [voter, setVoter] = useState(uid);
   const locals = isHost ? players.filter((p) => p.id.startsWith('local-')) : [];
 
+  // Once everyone is in, the host's screen reveals by itself after a short
+  // beat (so a last-second change of mind still counts). Once per question.
+  const revealed = useRef(false);
+  const everyone = room.phase === 'vote' && players.length > 0 && cast === players.length;
+  useEffect(() => {
+    if (!isHost || !everyone || revealed.current) return;
+    const t = setTimeout(() => { revealed.current = true; run(reveal()); }, 1500);
+    return () => clearTimeout(t);
+  }, [isHost, everyone, votes]);
+
   async function reveal() {
+    revealed.current = true;
     const result = tally(votes, players.map((p) => p.id));
     await write({
       'settings/result': result,
@@ -88,7 +156,7 @@ function Play({ table }: { table: T }) {
       </ul>
       <details>
         <summary>Crowns</summary>
-        <ul className="rg-list">{players.filter((p) => p.score).sort((a, b) => b.score! - a.score!).map((p) => <li key={p.id}><span>{p.name}</span><b>{p.score}</b></li>)}</ul>
+        <ul className="rg-list">{standings(players).map((p) => <li key={p.id}><span>{p.name}</span><b>{p.score}</b></li>)}</ul>
       </details>
       {isHost && <Button wide onClick={() => run(nextPrompt(table))}>Next</Button>}
     </>
