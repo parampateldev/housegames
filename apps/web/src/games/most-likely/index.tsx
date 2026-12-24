@@ -170,7 +170,8 @@ function Play({ table }: { table: T }) {
   const winners = crowned(result);
   return (
     <>
-      <div className="hg-eyebrow">Most likely to {prompt}</div>
+      <div className="hg-eyebrow">Most likely to</div>
+      <h2>{prompt}</h2>
       <div className="rg-big">{winners.map((id) => room.players[id]?.name ?? '?').join(' and ')}</div>
       <Results result={result} room={room} />
       <details>
