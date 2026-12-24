@@ -4,14 +4,16 @@ import { RoomGame, type GameSpec, type Table } from '../../lib/RoomGame';
 import { crowned, PROMPTS, tally, type Tally } from './game';
 
 type Player = { id: string; name: string; score?: number };
-type Settings = { q?: number; used?: number[]; result?: Tally[] };
+type Settings = { q?: number; text?: string; used?: number[]; result?: Tally[] };
 type T = Table<Settings, Player>;
 
 function nextPrompt({ settings: s, write, players }: Pick<T, 'settings' | 'write' | 'players'>, fresh = false) {
-  const used = s.used && s.used.length < PROMPTS.length ? s.used : [];
+  // An older host may have left indices past the end of this list; ignore them.
+  const kept = (s.used ?? []).filter((i) => i < PROMPTS.length);
+  const used = kept.length < PROMPTS.length ? kept : [];
   const pool = PROMPTS.map((_, i) => i).filter((i) => !used.includes(i));
   const q = pool[Math.floor(Math.random() * pool.length)];
-  return write({ settings: { q, used: [...used, q] }, votes: null, phase: 'vote', ...(fresh && Object.fromEntries(players.map((p) => [`players/${p.id}/score`, 0]))) });
+  return write({ settings: { q, text: PROMPTS[q], used: [...used, q] }, votes: null, phase: 'vote', ...(fresh && Object.fromEntries(players.map((p) => [`players/${p.id}/score`, 0]))) });
 }
 
 const spec: GameSpec<Settings, Player> = {
@@ -39,6 +41,9 @@ const spec: GameSpec<Settings, Player> = {
 function Play({ table }: { table: T }) {
   const { uid, room, settings: s, players, isHost, write, run } = table;
   const votes = room.votes ?? {};
+  // The text travels with the room, so a player on an older or newer copy of
+  // the list still sees the question the host picked.
+  const prompt = s.text ?? PROMPTS[s.q ?? 0] ?? '';
   const cast = players.filter((p) => votes[p.id]).length;
   const [voter, setVoter] = useState(uid);
   const locals = isHost ? players.filter((p) => p.id.startsWith('local-')) : [];
@@ -56,7 +61,7 @@ function Play({ table }: { table: T }) {
     return (
       <>
         <div className="hg-eyebrow">Most likely to</div>
-        <h2>{PROMPTS[s.q ?? 0]}</h2>
+        <h2>{prompt}</h2>
         {locals.length > 0 && (
           <select aria-label="Voting for" value={voter} onChange={(e) => setVoter(e.target.value)} style={{ marginBottom: 14 }}>
             {[room.players[uid], ...locals].map((p) => <option key={p.id} value={p.id}>{p.name}'s vote{votes[p.id] ? ' (in)' : ''}</option>)}
@@ -74,7 +79,7 @@ function Play({ table }: { table: T }) {
   const winners = crowned(result);
   return (
     <>
-      <div className="hg-eyebrow">Most likely to {PROMPTS[s.q ?? 0]}</div>
+      <div className="hg-eyebrow">Most likely to {prompt}</div>
       <div className="rg-big">{winners.map((id) => room.players[id]?.name ?? '?').join(' and ')}</div>
       <ul className="rg-list">
         {result.map((t) => (

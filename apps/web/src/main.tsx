@@ -11,6 +11,16 @@ if (redirect) {
   history.replaceState(null, '', '/housegames/' + redirect);
 }
 
+// After a deploy the old hashed files are gone, so a page opened before it can
+// fail to load a game. Reload once to pick up the new build instead of breaking.
+window.addEventListener('vite:preloadError', (e) => {
+  const last = Number(sessionStorage.getItem('hg-reloaded') ?? 0);
+  if (Date.now() - last < 30_000) return;
+  e.preventDefault();
+  sessionStorage.setItem('hg-reloaded', String(Date.now()));
+  location.reload();
+});
+
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <BrowserRouter basename="/housegames">
