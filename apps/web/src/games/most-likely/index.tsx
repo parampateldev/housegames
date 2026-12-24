@@ -69,20 +69,41 @@ function Board({ board }: { board: BoardData<Settings, Player> }) {
     );
   }
   const result = s.result ?? [];
-  // Votes stay in the room until the next question, so the board can say who picked whom.
-  const votersFor = (id: string) => Object.entries(votes).filter(([, pick]) => pick === id).map(([voter]) => room.players[voter]?.name).filter(Boolean).sort().join(', ');
   return (
     <>
       <div className="hg-eyebrow">Most likely to</div>
       <h2 className="rg-board-q">{promptOf(s)}</h2>
       <div className="rg-big">{crowned(result).map((id) => room.players[id]?.name ?? '?').join(' and ') || 'No votes'}</div>
-      <ul className="rg-list">
-        {result.map((t) => (
-          <li key={t.id}><span style={{ flex: 1 }}>{room.players[t.id]?.name ?? '?'}<div className="rg-meter" style={{ width: `${(t.votes / result[0].votes) * 100}%` }} /><small className="rg-voters">{votersFor(t.id)}</small></span><b>{t.votes}</b></li>
-        ))}
-      </ul>
+      <Results result={result} room={room} />
       <Crowns players={players} />
     </>
+  );
+}
+
+/**
+ * Each person who got votes, with who voted for them. Votes stay in the room
+ * until the next question, so this works on any screen after the reveal.
+ */
+function Results({ result, room }: { result: Tally[]; room: T['room'] }) {
+  const votes = room.votes ?? {};
+  const votersFor = (id: string) => Object.entries(votes)
+    .filter(([, pick]) => pick === id)
+    .map(([voter]) => room.players[voter]?.name)
+    .filter((n): n is string => Boolean(n))
+    .sort((a, b) => a.localeCompare(b));
+  return (
+    <ul className="rg-list rg-results">
+      {result.map((t) => (
+        <li key={t.id}>
+          <div className="rg-results-head">
+            <span>{room.players[t.id]?.name ?? '?'}</span>
+            <b>{t.votes}</b>
+          </div>
+          <div className="rg-meter" style={{ width: `${(t.votes / result[0].votes) * 100}%` }} />
+          <ul className="rg-voters">{votersFor(t.id).map((n) => <li key={n}>{n}</li>)}</ul>
+        </li>
+      ))}
+    </ul>
   );
 }
 
@@ -151,11 +172,7 @@ function Play({ table }: { table: T }) {
     <>
       <div className="hg-eyebrow">Most likely to {prompt}</div>
       <div className="rg-big">{winners.map((id) => room.players[id]?.name ?? '?').join(' and ')}</div>
-      <ul className="rg-list">
-        {result.map((t) => (
-          <li key={t.id}><span style={{ flex: 1 }}>{room.players[t.id]?.name ?? '?'}<div className="rg-meter" style={{ width: `${(t.votes / result[0].votes) * 100}%` }} /></span><b>{t.votes}</b></li>
-        ))}
-      </ul>
+      <Results result={result} room={room} />
       <details>
         <summary>Crowns</summary>
         <ul className="rg-list">{standings(players).map((p) => <li key={p.id}><span>{p.name}</span><b>{p.score}</b></li>)}</ul>

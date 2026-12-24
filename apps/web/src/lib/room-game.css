@@ -44,4 +44,10 @@
 .rg-chips li.on { background: var(--hg-ink); border-color: var(--hg-ink); color: #fff; }
 @media (max-width: 760px) { .rg-board { grid-template-columns: 1fr; } }
 .rg-board-q { font-size: clamp(24px, 3vw, 40px); margin: 6px 0 18px; text-wrap: balance; }
-.rg-voters { display: block; margin-top: 8px; font-size: .8em; line-height: 1.35; }
+
+/* Who voted for whom, as name tags under each result. */
+.rg-list.rg-results > li { display: block; }
+.rg-results-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; font-weight: 600; }
+.rg-voters { display: flex; flex-wrap: wrap; gap: 6px; list-style: none; padding: 0; margin: 10px 0 2px; }
+.rg-voters li { background: var(--hg-ink); color: #fff; border-radius: 999px; padding: 5px 12px; font-size: 14px; font-weight: 600; }
+.rg-board-main .rg-voters li { font-size: clamp(16px, 1.7vw, 22px); padding: 6px 14px; }

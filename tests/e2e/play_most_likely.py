@@ -36,9 +36,12 @@ with table('most-likely', 16) as t:
         for p in t.pages:
             p.locator('.rg-big', has_text='P5').wait_for()
         board.locator('.rg-big', has_text='P5').wait_for()
-        voters = board.locator('.rg-voters')
-        voters.first.wait_for()
-        assert sorted(voters.all_inner_texts()) == sorted(['P0, P1, P3, P4, P5, P6, P7, P8, Zed', 'P10, P11, P12, P13, P14, P15, P9']), voters.all_inner_texts()
+        for screen in (board, t.pages[4]):
+            groups = screen.locator('.rg-voters')
+            groups.first.wait_for()
+            got = sorted(sorted(g.locator('li').all_inner_texts()) for g in groups.all())
+            want = sorted([sorted(['P0', 'P1', 'P3', 'P4', 'P5', 'P6', 'P7', 'P8', 'Zed']), sorted([f'P{i}' for i in range(9, 16)])])
+            assert got == want, got
         click(t.host, 'Next', exact=True)
 
     # Two questions, one crown each for P5, counted once.
