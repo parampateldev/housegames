@@ -69,6 +69,8 @@ function Board({ board }: { board: BoardData<Settings, Player> }) {
     );
   }
   const result = s.result ?? [];
+  // Votes stay in the room until the next question, so the board can say who picked whom.
+  const votersFor = (id: string) => Object.entries(votes).filter(([, pick]) => pick === id).map(([voter]) => room.players[voter]?.name).filter(Boolean).sort().join(', ');
   return (
     <>
       <div className="hg-eyebrow">Most likely to</div>
@@ -76,7 +78,7 @@ function Board({ board }: { board: BoardData<Settings, Player> }) {
       <div className="rg-big">{crowned(result).map((id) => room.players[id]?.name ?? '?').join(' and ') || 'No votes'}</div>
       <ul className="rg-list">
         {result.map((t) => (
-          <li key={t.id}><span style={{ flex: 1 }}>{room.players[t.id]?.name ?? '?'}<div className="rg-meter" style={{ width: `${(t.votes / result[0].votes) * 100}%` }} /></span><b>{t.votes}</b></li>
+          <li key={t.id}><span style={{ flex: 1 }}>{room.players[t.id]?.name ?? '?'}<div className="rg-meter" style={{ width: `${(t.votes / result[0].votes) * 100}%` }} /><small className="rg-voters">{votersFor(t.id)}</small></span><b>{t.votes}</b></li>
         ))}
       </ul>
       <Crowns players={players} />

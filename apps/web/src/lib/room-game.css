@@ -44,3 +44,4 @@
 .rg-chips li.on { background: var(--hg-ink); border-color: var(--hg-ink); color: #fff; }
 @media (max-width: 760px) { .rg-board { grid-template-columns: 1fr; } }
 .rg-board-q { font-size: clamp(24px, 3vw, 40px); margin: 6px 0 18px; text-wrap: balance; }
+.rg-voters { display: block; margin-top: 8px; font-size: .8em; line-height: 1.35; }
