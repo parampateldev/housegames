@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { BrowserRouter } from 'react-router-dom';
 import { ToastProvider } from '@ui/index';
 import { App } from './App';
+import { watchForUpdates } from './lib/update';
 
 // Restore the real path GitHub Pages' 404.html handed off (see public/404.html).
 const params = new URLSearchParams(location.search);
@@ -20,6 +21,8 @@ window.addEventListener('vite:preloadError', (e) => {
   sessionStorage.setItem('hg-reloaded', String(Date.now()));
   location.reload();
 });
+
+watchForUpdates();
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

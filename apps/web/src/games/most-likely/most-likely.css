@@ -1,0 +1,13 @@
+/* Most Likely To Wrapped */
+.ml-wrapped { margin: 8px 0 24px; }
+.ml-wrapped h2 { margin: 6px 0 14px; }
+.ml-wrapped h3 { margin: 22px 0 10px; }
+.ml-awards { list-style: none; padding: 0; margin: 0; display: grid; gap: 10px; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); }
+.ml-awards li { background: var(--hg-ink); color: #fff; border-radius: 14px; padding: 14px 16px; display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.ml-awards small { text-transform: uppercase; letter-spacing: .1em; font-size: 11px; opacity: .7; }
+.ml-awards b { font-size: 20px; line-height: 1.2; overflow-wrap: anywhere; }
+.ml-awards span { font-size: 14px; opacity: .85; }
+.ml-wrapped.big .ml-awards { grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 14px; }
+.ml-wrapped.big .ml-awards b { font-size: clamp(22px, 2.4vw, 32px); }
+.ml-wrapped.big .ml-awards span { font-size: clamp(14px, 1.4vw, 18px); }
+.ml-wrapped.big .ml-awards small { font-size: clamp(11px, 1vw, 14px); }

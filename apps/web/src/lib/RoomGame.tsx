@@ -8,6 +8,7 @@ import {
   resetToLobby, watchMySecret, watchRoom, type BaseRoom,
 } from '@fb/index';
 import { RequireIdentity } from '../auth/RequireIdentity';
+import { reloadIfUpdated } from './update';
 import './room-game.css';
 
 export type Seat = { id: string; name: string; team?: 'A' | 'B'; score?: number };
@@ -49,6 +50,8 @@ export type GameSpec<S, P extends Seat> = {
   Play: ComponentType<{ table: Table<S, P> }>;
   /** Optional big-screen view for screen sharing. Read only: it never writes. */
   Board?: ComponentType<{ board: Board<S, P> }>;
+  /** Optional recap shown at the top of the lobby, e.g. after the host ends a game. */
+  Recap?: ComponentType<{ table: Table<S, P> }>;
 };
 
 /** What a board may see: only what is public in the room. */
@@ -107,6 +110,11 @@ function Screens<S, P extends Seat>({ spec, uid, name }: { spec: GameSpec<S, P>;
     if (room?.players?.[uid]) run(leaveRoom(ns, code, uid, [`${ns}/secrets/${code}/${uid}`]));
     nav(`/${slug}`);
   }
+
+  // Between rounds is a safe moment to move to a newer build: the room lives in
+  // the database, and a reload puts this player straight back in their seat.
+  const phase = room?.phase;
+  useEffect(() => { if (phase) reloadIfUpdated(); }, [phase]);
 
   const seated = Boolean(room?.players?.[uid]);
   const isHost = room?.hostId === uid;
@@ -229,6 +237,7 @@ function Screens<S, P extends Seat>({ spec, uid, name }: { spec: GameSpec<S, P>;
     <main>{Header}
       <Card>
         <RoomHeader gameLabel={title} code={code} shareUrl={shareUrl} />
+        {spec.Recap && <spec.Recap table={table} />}
         {spec.teams
           ? <TeamRoster players={players} hostId={room.hostId} uid={uid} isHost={isHost} onTeam={(id, team) => run(table.write({ [`players/${id}/team`]: team }))} />
           : <><h3>Players ({players.length})</h3><PlayerList players={players} hostId={room.hostId} /></>}

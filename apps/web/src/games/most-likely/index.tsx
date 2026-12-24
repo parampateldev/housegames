@@ -1,10 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
+import { serverTimestamp } from 'firebase/database';
 import { Button, VoteGrid } from '@ui/index';
+import './most-likely.css';
 import { RoomGame, type Board as BoardData, type GameSpec, type Table } from '../../lib/RoomGame';
-import { crowned, PROMPTS, tally, type Tally } from './game';
+import { crowned, PROMPTS, tally, wrapped, yourWrapped, type Round, type Tally } from './game';
 
-type Player = { id: string; name: string; score?: number };
-type Settings = { q?: number; text?: string; used?: number[]; result?: Tally[] };
+type Player = { id: string; name: string; score?: number; votedAt?: number };
+type Settings = { q?: number; text?: string; used?: number[]; result?: Tally[]; startedAt?: number };
+/** Revealed questions, kept for Wrapped. Lives outside settings, which each question replaces. */
+type Stats = { history?: Record<string, Round> };
+const roundsOf = (room: object) => Object.values((room as { state?: Stats }).state?.history ?? {});
 type T = Table<Settings, Player>;
 
 function nextPrompt({ settings: s, write, players }: Pick<T, 'settings' | 'write' | 'players'>, fresh = false) {
@@ -13,7 +18,13 @@ function nextPrompt({ settings: s, write, players }: Pick<T, 'settings' | 'write
   const used = kept.length < PROMPTS.length ? kept : [];
   const pool = PROMPTS.map((_, i) => i).filter((i) => !used.includes(i));
   const q = pool[Math.floor(Math.random() * pool.length)];
-  return write({ settings: { q, text: PROMPTS[q], used: [...used, q] }, votes: null, phase: 'vote', ...(fresh && Object.fromEntries(players.map((p) => [`players/${p.id}/score`, 0]))) });
+  return write({
+    settings: { q, text: PROMPTS[q], used: [...used, q], startedAt: serverTimestamp() },
+    votes: null,
+    phase: 'vote',
+    // A new game starts a new Wrapped.
+    ...(fresh && { 'state/history': null, ...Object.fromEntries(players.map((p) => [`players/${p.id}/score`, 0])) }),
+  });
 }
 
 const spec: GameSpec<Settings, Player> = {
@@ -26,6 +37,7 @@ const spec: GameSpec<Settings, Player> = {
   settings: {},
   seat: () => ({ score: 0 }),
   start: (table) => nextPrompt(table, true),
+  Recap: ({ table }) => <Wrapped room={table.room} players={table.players} uid={table.uid} />,
   rules: (
     <>
       <li><b>Read the prompt.</b> Who in the room is most likely to do it?</li>
@@ -50,6 +62,7 @@ function Board({ board }: { board: BoardData<Settings, Player> }) {
   if (room.phase === 'lobby') {
     return (
       <>
+        <Wrapped room={room} players={players} big />
         <div className="hg-eyebrow">Most Likely To</div>
         <h1>{players.length} in the room</h1>
         <ul className="rg-chips">{players.map((p) => <li key={p.id} className="on">{p.name}</li>)}</ul>
@@ -126,6 +139,9 @@ function Play({ table }: { table: T }) {
   const prompt = promptOf(s);
   const cast = players.filter((p) => votes[p.id]).length;
   const [voter, setVoter] = useState(uid);
+  // One tap moves on once: a double tap would pick two questions and lose track of the first.
+  const [moving, setMoving] = useState(false);
+  const move = () => { setMoving(true); run(nextPrompt(table).catch((e) => { setMoving(false); throw e; })); };
   const locals = isHost ? players.filter((p) => p.id.startsWith('local-')) : [];
 
   // Once everyone is in, the host's screen reveals by itself after a short
@@ -140,8 +156,18 @@ function Play({ table }: { table: T }) {
 
   async function reveal() {
     revealed.current = true;
-    const result = tally(votes, players.map((p) => p.id));
+    const here = players.map((p) => p.id);
+    const result = tally(votes, here);
+    // What Wrapped needs: who picked whom, and how long each took (both clocks
+    // are the server's). A phone on an older version sends no time; it is skipped.
+    const counted = Object.fromEntries(Object.entries(votes).filter(([voter, pick]) => here.includes(voter) && here.includes(pick)));
+    const ms = Object.fromEntries(Object.keys(counted).flatMap((voter) => {
+      const at = room.players[voter]?.votedAt;
+      return typeof at === 'number' && typeof s.startedAt === 'number' && at >= s.startedAt ? [[voter, at - s.startedAt]] : [];
+    }));
+    const round: Round = { text: prompt, votes: counted, ms, winners: crowned(result) };
     await write({
+      [`state/history/r${Date.now().toString(36)}`]: round,
       'settings/result': result,
       ...Object.fromEntries(crowned(result).map((id) => [`players/${id}/score`, (room.players[id].score ?? 0) + 1])),
       phase: 'result',
@@ -158,10 +184,10 @@ function Play({ table }: { table: T }) {
             {[room.players[uid], ...locals].map((p) => <option key={p.id} value={p.id}>{p.name}'s vote{votes[p.id] ? ' (in)' : ''}</option>)}
           </select>
         )}
-        <VoteGrid players={players} selectedId={votes[voter]} onVote={(id) => run(write({ [`votes/${voter}`]: id }))} />
+        <VoteGrid players={players} selectedId={votes[voter]} onVote={(id) => run(write({ [`votes/${voter}`]: id, [`players/${voter}/votedAt`]: serverTimestamp() }))} />
         <div className="rg-bar"><span>{cast}/{players.length} voted</span></div>
         {isHost && <Button wide ghost={cast < players.length} disabled={!cast} onClick={() => run(reveal())}>Reveal</Button>}
-        {isHost && <Button wide ghost onClick={() => run(nextPrompt(table))}>Skip this one</Button>}
+        {isHost && <Button wide ghost disabled={moving} onClick={move}>Skip this one</Button>}
       </>
     );
   }
@@ -178,11 +204,49 @@ function Play({ table }: { table: T }) {
         <summary>Crowns</summary>
         <ul className="rg-list">{standings(players).map((p) => <li key={p.id}><span>{p.name}</span><b>{p.score}</b></li>)}</ul>
       </details>
-      {isHost && <Button wide onClick={() => run(nextPrompt(table))}>Next</Button>}
+      {isHost && <Button wide disabled={moving} onClick={move}>Next</Button>}
     </>
   );
 }
 
 export default function MostLikely() {
   return <RoomGame spec={spec} />;
+}
+
+const nameOf = (room: { players: Record<string, Player> }, id: string) => room.players[id]?.name ?? 'Someone who left';
+
+/** The end-of-game recap: group awards, then (on a phone) your own numbers. */
+export function Wrapped({ room, players, uid, big = false }: { room: T['room']; players: Player[]; uid?: string; big?: boolean }) {
+  const rounds = roundsOf(room);
+  if (!rounds.length) return null;
+  const awards = wrapped(rounds, players.map((p) => p.id));
+  const you = uid && room.players[uid] ? yourWrapped(rounds, uid) : null;
+  return (
+    <div className={'ml-wrapped' + (big ? ' big' : '')}>
+      <div className="hg-eyebrow">Most Likely To Wrapped</div>
+      <h2>{rounds.length} {rounds.length === 1 ? 'question' : 'questions'}, {players.length} players</h2>
+      <ul className="ml-awards">
+        {awards.map((a) => (
+          <li key={a.title}>
+            <small>{a.title}</small>
+            {a.who.length > 0 && <b>{a.title === 'Biggest fan' ? `${nameOf(room, a.who[0])} for ${nameOf(room, a.who[1])}` : a.who.map((id) => nameOf(room, id)).join(a.title === 'Mutual fan club' ? ' and ' : ', ')}</b>}
+            <span>{a.detail}</span>
+          </li>
+        ))}
+      </ul>
+      {you && (
+        <>
+          <h3>Your Wrapped</h3>
+          <ul className="ml-awards">
+            <li><small>Crowns</small><b>{you.crowns}</b><span>{you.votesFor} votes for you in all</span></li>
+            {you.best && <li><small>Your question</small><b>{you.best.text}</b><span>{you.best.votes} {you.best.votes === 1 ? 'vote' : 'votes'} for you</span></li>}
+            {you.avgMs !== undefined && <li><small>Your speed</small><b>{(you.avgMs / 1000).toFixed(1)}s</b><span>on average to vote</span></li>}
+            {you.favorite && <li><small>You kept picking</small><b>{nameOf(room, you.favorite.id)}</b><span>{you.favorite.times} times</span></li>}
+            {you.fan && <li><small>Your biggest fan</small><b>{nameOf(room, you.fan.id)}</b><span>picked you {you.fan.times} times</span></li>}
+            <li><small>Votes for yourself</small><b>{you.selfVotes}</b><span>{you.selfVotes ? 'no shame' : 'very humble'}</span></li>
+          </ul>
+        </>
+      )}
+    </div>
+  );
 }

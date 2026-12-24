@@ -46,3 +46,18 @@ with table('most-likely', 16) as t:
 
     # Two questions, one crown each for P5, counted once.
     board.locator('.rg-list li', has_text='P5').get_by_text('2', exact=True).wait_for()
+
+    # Ending the game shows Wrapped on every phone and on the board.
+    click(t.host, 'End game')
+    for p in t.pages:
+        p.get_by_text('Most Likely To Wrapped').wait_for()
+    t.pages[5].get_by_text('Your Wrapped').wait_for()
+    crowned = board.locator('.ml-awards li', has_text='Most crowned')
+    crowned.get_by_text('P5', exact=True).wait_for()
+    board.locator('.ml-awards li', has_text='Most pointed at').get_by_text('P5', exact=True).wait_for()
+    t.host.get_by_text('2 questions, 16 players').wait_for()
+
+    # A new game starts a new Wrapped.
+    click(t.host, 'Start game')
+    t.everyone_sees('0/16 voted')
+    assert t.host.get_by_text('Most Likely To Wrapped').count() == 0
