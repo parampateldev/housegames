@@ -218,7 +218,24 @@ const nameOf = (room: { players: Record<string, Player> }, id: string) => room.p
 /** The end-of-game recap: group awards, then (on a phone) your own numbers. */
 export function Wrapped({ room, players, uid, big = false }: { room: T['room']; players: Player[]; uid?: string; big?: boolean }) {
   const rounds = roundsOf(room);
-  if (!rounds.length) return null;
+  if (!rounds.length) {
+    // No recorded rounds (say the host's phone was on an older version), but
+    // crowns are always kept, so the game still gets its final standings.
+    const top = standings(players);
+    if (!top.length) return null;
+    return (
+      <div className={'ml-wrapped' + (big ? ' big' : '')}>
+        <div className="hg-eyebrow">Final crowns</div>
+        <h2>{(() => {
+          const first = top.filter((p) => p.score === top[0].score).map((p) => p.name);
+          return first.length > 1 ? `${first.join(' and ')} tie with ${top[0].score}` : `${first[0]} wins with ${top[0].score}`;
+        })()}</h2>
+        <ul className="ml-awards">
+          {top.map((p, i) => <li key={p.id}><small>{i + 1}</small><b>{p.name}</b><span>{p.score} {p.score === 1 ? 'crown' : 'crowns'}</span></li>)}
+        </ul>
+      </div>
+    );
+  }
   const awards = wrapped(rounds, players.map((p) => p.id));
   const you = uid && room.players[uid] ? yourWrapped(rounds, uid) : null;
   return (
